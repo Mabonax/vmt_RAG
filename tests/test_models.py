@@ -12,6 +12,8 @@ class ModelRouterTests(unittest.TestCase):
         router = ModelRouter(installed={"gemma4:12b", "nomic-embed-text:latest"})
         self.assertEqual(router.resolve("chat"), "gemma4:12b")
         self.assertEqual(router.resolve("embedding"), "nomic-embed-text:latest")
+        self.assertEqual(router.resolve("query_rewrite"), "qwen3.5:4b")
+        self.assertEqual(router.resolve("reasoning"), "deepseek-r1-local:7b")
 
     def test_rejects_missing_local_model(self):
         with self.assertRaises(LookupError):
