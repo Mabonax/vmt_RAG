@@ -134,18 +134,28 @@ installed commands are `vmt-rag` and `vmt-intelligence`.
   incremental SQLite indexing, Ollama embeddings, hybrid BM25/vector search,
   citation labels and streamed answers. Existing command and test imports stay
   available through the root `rag.py` compatibility module.
-- **Vision** sends one image and a prompt to a configured local Ollama model.
-- **OCR, speech and voice** define typed backend contracts. Supply an adapter
-  for the runtime you choose; no OCR/STT/TTS engine is silently installed.
-- **Video** coordinates timestamped frame descriptions and optional transcript
-  extraction using callbacks. Frame decoding is an adapter responsibility.
-- **Graph** holds entities and evidence-tagged relations in memory.
-- **Analytics** collects simple in-process event counts; do not send sensitive
-  clinical content as event fields.
-- **Memory** is bounded, session-only conversation history. SQLite JSON storage
-  is available separately when the host explicitly wants persistence.
-- **Agent** is an allowlisted Python tool registry, not an autonomous planner.
-  The model cannot execute generated shell commands or invent tools.
+- **Vision** sends bounded image inputs and a prompt to a configured local
+  Ollama vision model; it can describe individual images or compare a list.
+- **OCR** prefers existing text in PDFs and calls an injected rasterizer plus
+  OCR backend only for image pages. `VisionOCRBackend` can use a local vision
+  model. No OCR binary is silently installed.
+- **Speech** validates backend transcripts and normalizes timed segments,
+  confidence and speaker metadata. **Voice** writes generated audio atomically
+  and checks that the backend produced a non-empty file. Supply local STT/TTS
+  adapters; no audio model is silently installed.
+- **Video** samples frames on a bounded schedule and can coordinate frame
+  descriptions, OCR and an audio transcript through callbacks. Frame decoding
+  remains an adapter responsibility.
+- **Graph** supports provenance-bearing entities and edges, text lookup and
+  directed shortest paths. It exports data as JSON-compatible dictionaries.
+- **Analytics** keeps bounded, thread-safe event counts, latency percentiles
+  and success rates. It accepts numeric fields only; never pass document text.
+- **Memory** bounds history by turn and character limits, supports lexical
+  recall, and can persist under an explicit session key in `SQLiteStore`.
+- **Agent** now runs Ollama's bounded tool-call loop over registered functions.
+  Each tool has a JSON schema; tools marked for approval are denied unless the
+  host supplies an approving callback. Tool errors are redacted before they
+  return to the model. It cannot invent capabilities or run a shell by itself.
 - **Filesystem** confines reads to a configured directory. **Database** opens
   SQLite read-only. **Browser** requires HTTPS, an allowed-host list and an
   injected backend. **Sandbox** refuses execution until a real isolated backend
@@ -154,9 +164,11 @@ installed commands are `vmt-rag` and `vmt-intelligence`.
   aliases. The Ollama client makes direct local HTTP requests and avoids system
   proxies for private local data.
 
-The non-RAG capabilities are extension points with working orchestration and
-contracts, not bundled OCR/speech/video runtimes or production security
-boundaries. Wire and validate a chosen backend before relying on them.
+The non-RAG engines now provide usable orchestration, validation and local
+Ollama vision/tool-calling paths. OCR rasterization, speech recognition, voice
+synthesis and video frame decoding still require adapters for the local
+runtime you choose. These adapters and tool checks are not OS security
+boundaries; validate each deployment integration before handling sensitive data.
 
 ## RAG architecture
 1. Parse documents, retaining filenames and physical PDF pages.
@@ -172,7 +184,11 @@ boundaries. Wire and validate a chosen backend before relying on them.
 9. Prepare a character-budgeted evidence prompt and stream the answer.
 10. Check whether referenced source IDs exist and print the retrieved sources.
 
-All model and chunk settings live at the top of rag.py.
+Model defaults are centralised in `vmt_intelligence/models/model_router.py`.
+The RAG CLI resolves chat, embedding, query-rewrite and reasoning models through
+that router. The original `Ollama` interface is a compatibility adapter over
+the shared `OllamaClient`. Chunk settings remain at the top of
+`vmt_intelligence/engines/rag.py`.
 Changing the model digest or chunk configuration automatically rebuilds the index.
 By default models unload after each request to conserve memory; this is slower.
 Try --no-rewrite or --keep-alive 5m if inference is slow and memory allows.
