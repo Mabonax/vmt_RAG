@@ -9,7 +9,7 @@ from vmt_intelligence.models.ollama_client import OllamaClient, OllamaError
 
 class ModelRouterTests(unittest.TestCase):
     def test_resolves_capability_defaults(self):
-        router = ModelRouter(installed={"gemma4:12b", "nomic-embed-text:latest"})
+        router = ModelRouter(installed={"gemma4:12b", "nomic-embed-text:latest", "qwen3.5:4b", "deepseek-r1-local:7b"})
         self.assertEqual(router.resolve("chat"), "gemma4:12b")
         self.assertEqual(router.resolve("embedding"), "nomic-embed-text:latest")
         self.assertEqual(router.resolve("query_rewrite"), "qwen3.5:4b")
