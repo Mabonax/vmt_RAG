@@ -328,9 +328,9 @@ wheels = [
 ]
 
 [[package]]
-name = "vmt-local-rag"
-version = "3.0.0"
-source = { virtual = "." }
+name = "vmt-intelligence"
+version = "3.1.0"
+source = { editable = "." }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },

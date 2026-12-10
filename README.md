@@ -1,8 +1,9 @@
-# VMT Local RAG Engine v3.0
+# VMT Intelligence
 
-A complete, single-script Python retrieval-augmented generation (RAG) project.
-All model requests go to Ollama at 127.0.0.1:11434; no API key or paid
-cloud service is needed with locally installed models.
+A reusable, local-first Python project for document retrieval and optional
+vision, OCR, speech, voice and video experiments. Ollama stays at
+`127.0.0.1:11434` by default. Capability integrations are injected explicitly,
+so installing the core does not pull in heavyweight model runtimes.
 
 ## Requirements
 - Windows 10/11, Linux or macOS
@@ -90,7 +91,74 @@ In the interactive app:
 - /clear: reset conversation
 - /help, /exit
 
-## Architecture
+## Project layout
+
+```text
+vmt_intelligence/
+  engines/       rag, vision, ocr, speech, voice, video, graph, analytics, memory, agent
+  tools/         browser, filesystem, database, sandbox
+  models/        ollama_client, model_router
+  api/           main.py (local health endpoint)
+  storage/       sqlite_store.py
+documents/       source files for the existing RAG workflow
+tests/           existing RAG regression suite
+main.py          API command entry point
+rag.py           compatibility command for the original workflow
+```
+
+The importable Python package uses `vmt_intelligence` (underscores are valid
+in Python imports); the distribution and CLI use the requested
+`vmt-intelligence` name.
+
+## Using the package
+
+```python
+from pathlib import Path
+from vmt_intelligence.engines.rag import RAGEngine
+
+engine = RAGEngine(Path("documents"), Path(".rag_index/index.sqlite3"))
+try:
+    engine.refresh()
+    passages = engine.retrieve("What is the budget for Project Moya?", top=5)
+finally:
+    engine.close()
+```
+
+Run the original interactive RAG workflow with `uv run rag.py`. Run the local
+health endpoint with `uv run main.py` and query `/health` on loopback. The
+installed commands are `vmt-rag` and `vmt-intelligence`.
+
+## Engine and tool boundaries
+
+- **RAG** is the production-ready part of this project: document extraction,
+  incremental SQLite indexing, Ollama embeddings, hybrid BM25/vector search,
+  citation labels and streamed answers. Existing command and test imports stay
+  available through the root `rag.py` compatibility module.
+- **Vision** sends one image and a prompt to a configured local Ollama model.
+- **OCR, speech and voice** define typed backend contracts. Supply an adapter
+  for the runtime you choose; no OCR/STT/TTS engine is silently installed.
+- **Video** coordinates timestamped frame descriptions and optional transcript
+  extraction using callbacks. Frame decoding is an adapter responsibility.
+- **Graph** holds entities and evidence-tagged relations in memory.
+- **Analytics** collects simple in-process event counts; do not send sensitive
+  clinical content as event fields.
+- **Memory** is bounded, session-only conversation history. SQLite JSON storage
+  is available separately when the host explicitly wants persistence.
+- **Agent** is an allowlisted Python tool registry, not an autonomous planner.
+  The model cannot execute generated shell commands or invent tools.
+- **Filesystem** confines reads to a configured directory. **Database** opens
+  SQLite read-only. **Browser** requires HTTPS, an allowed-host list and an
+  injected backend. **Sandbox** refuses execution until a real isolated backend
+  is supplied. These controls are guardrails, not a substitute for OS isolation.
+- **Model router** selects configured models per capability and blocks cloud
+  aliases. The Ollama client makes direct local HTTP requests and avoids system
+  proxies for private local data.
+
+The non-RAG capabilities are extension points with working orchestration and
+contracts, not bundled OCR/speech/video runtimes or production security
+boundaries. Wire and validate a chosen backend before relying on them.
+
+## RAG architecture
 1. Parse documents, retaining filenames and physical PDF pages.
 2. Split into overlapping word chunks (220 words, 40 overlap, preferring
    sentence endings).
