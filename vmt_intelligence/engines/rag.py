@@ -1,4 +1,4 @@
-"""VMT Local RAG v3: local ingestion, hybrid retrieval and streamed answers."""
+"""VMT Local RAG v3.1: shared Ollama client, routed models and hybrid retrieval."""
 import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass
