@@ -172,7 +172,11 @@ boundaries. Wire and validate a chosen backend before relying on them.
 9. Prepare a character-budgeted evidence prompt and stream the answer.
 10. Check whether referenced source IDs exist and print the retrieved sources.
 
-All model and chunk settings live at the top of rag.py.
+Model defaults are centralised in `vmt_intelligence/models/model_router.py`.
+The RAG CLI resolves chat, embedding, query-rewrite and reasoning models through
+that router. The original `Ollama` interface is a compatibility adapter over
+the shared `OllamaClient`. Chunk settings remain at the top of
+`vmt_intelligence/engines/rag.py`.
 Changing the model digest or chunk configuration automatically rebuilds the index.
 By default models unload after each request to conserve memory; this is slower.
 Try --no-rewrite or --keep-alive 5m if inference is slow and memory allows.

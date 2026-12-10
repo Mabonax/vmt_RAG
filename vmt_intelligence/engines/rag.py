@@ -10,17 +10,17 @@ import re
 import sqlite3
 import sys
 import time
-from urllib.request import Request, build_opener, ProxyHandler
-from urllib.error import HTTPError, URLError
 
 import numpy as np
 
+from vmt_intelligence.models.model_router import ModelRouter
+from vmt_intelligence.models.ollama_client import OllamaClient, OllamaError
+
 BASE = Path(__file__).resolve().parents[2]
-OLLAMA = "http://127.0.0.1:11434"
 EMBED_MODEL = "nomic-embed-text:latest"
-CHAT_MODEL = "granite4.2:8b-q3_K_M"
-QUERY_MODEL = "granite4.2:8b-q3_K_M"
-REASONING_MODEL = "granite4.2:8b-q3_K_M"
+CHAT_MODEL = "gemma4:12b"
+QUERY_MODEL = "qwen3.5:4b"
+REASONING_MODEL = "deepseek-r1-local:7b"
 SUPPORTED = {".txt", ".md", ".csv", ".pdf", ".docx"}
 INDEX_VERSION = 3
 CHUNK_WORDS = 220
@@ -30,85 +30,35 @@ CANDIDATES = 25
 TOP_K = 5
 MAX_HISTORY = 4
 
-# Never use a configured system proxy for private local documents.
-OPENER = build_opener(ProxyHandler({}))
 
 
-class OllamaError(RuntimeError):
-    pass
+class Ollama(OllamaClient):
+    """Backward-compatible RAG adapter over the shared Ollama client."""
 
-
-class Ollama:
-    def __init__(self, context=8192, keep_alive="0"):
+    def __init__(self, context=8192, keep_alive="0", embedding_model=EMBED_MODEL):
+        super().__init__(timeout=600)
         self.context = context
         self.keep_alive = keep_alive
-
-    def request(self, path, payload=None):
-        data = None if payload is None else json.dumps(payload).encode()
-        req = Request(OLLAMA + path, data=data,
-                      headers={"Content-Type": "application/json"})
-        try:
-            return OPENER.open(req, timeout=600)
-        except HTTPError as exc:
-            detail = exc.read().decode(errors="replace")[:1000]
-            raise OllamaError(f"Ollama HTTP {exc.code}: {detail}") from exc
-        except (URLError, TimeoutError, OSError) as exc:
-            raise OllamaError(f"Cannot reach Ollama: {exc}. Is it running?") from exc
-
-    def models(self):
-        with self.request("/api/tags") as response:
-            return {m["name"]: m.get("digest", "") for m in json.load(response)["models"]}
+        self.embedding_model = embedding_model
 
     def embed(self, texts):
-        if not texts:
-            raise ValueError("No embedding inputs.")
-        payload = {"model": EMBED_MODEL, "input": texts,
-                   "truncate": False, "keep_alive": self.keep_alive}
-        with self.request("/api/embed", payload) as response:
-            vectors = np.asarray(json.load(response)["embeddings"], dtype="<f4")
-        if vectors.ndim != 2 or len(vectors) != len(texts) or not np.isfinite(vectors).all():
-            raise OllamaError("Invalid embedding response.")
-        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-        if np.any(norms <= 1e-12):
-            raise OllamaError("Zero-length embedding.")
-        return vectors / norms
+        return super().embed(self.embedding_model, texts, keep_alive=self.keep_alive)
 
     def chat(self, model, system, prompt, stream=False, max_output=2048):
-        payload = {
-            "model": model, "stream": stream, "keep_alive": self.keep_alive,
-            "messages": [{"role": "system", "content": system},
-                         {"role": "user", "content": prompt}],
-            "options": {"temperature": 0.1, "num_ctx": self.context,
-                        "num_predict": max_output},
-        }
-        with self.request("/api/chat", payload) as response:
-            if not stream:
-                result = json.load(response)
-                if result.get("error"):
-                    raise OllamaError(result["error"])
-                return result["message"].get("content", "").strip()
-            pieces = []
-            done = False
-            for line in response:
-                if not line.strip():
-                    continue
-                part = json.loads(line)
-                if part.get("error"):
-                    raise OllamaError(part["error"])
-                # Do not display separate reasoning traces.
-                content = part.get("message", {}).get("content", "")
-                if content:
-                    print(content, end="", flush=True)
-                    pieces.append(content)
-                if part.get("done"):
-                    done = True
-                    break
-            print()
-            if not done:
-                raise OllamaError("Response stream ended before completion.")
+        messages = [{"role": "system", "content": system},
+                    {"role": "user", "content": prompt}]
+        options = {"temperature": 0.1, "num_ctx": self.context, "num_predict": max_output}
+        if not stream:
+            result = super().chat(model, messages, options=options, keep_alive=self.keep_alive)
+            return result.get("message", {}).get("content", "").strip()
+        pieces = []
+        for content in self.stream_chat(model, messages, options=options, keep_alive=self.keep_alive):
+            print(content, end="", flush=True)
+            pieces.append(content)
+        print()
         answer = "".join(pieces).strip()
         if not answer:
-            raise OllamaError("Model returned no answer. Try Qwen or a larger context/output budget.")
+            raise OllamaError("Model returned no answer. Try another local model or a larger context/output budget.")
         return answer
 
 
@@ -184,6 +134,7 @@ def fingerprint(path):
 class Index:
     def __init__(self, location, root, client):
         self.root, self.client = root.resolve(), client
+        self.embedding_model = getattr(client, "embedding_model", EMBED_MODEL)
         location.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(location)
         self.db.execute("PRAGMA foreign_keys=ON")
@@ -197,9 +148,9 @@ class Index:
         """)
 
     def refresh(self, models, force=False):
-        if EMBED_MODEL not in models:
-            raise OllamaError(f"Missing embedding model. Run: ollama pull {EMBED_MODEL}")
-        signature = json.dumps([INDEX_VERSION, EMBED_MODEL, models[EMBED_MODEL],
+        if self.embedding_model not in models:
+            raise OllamaError(f"Missing embedding model. Run: ollama pull {self.embedding_model}")
+        signature = json.dumps([INDEX_VERSION, self.embedding_model, models[self.embedding_model],
                                 CHUNK_WORDS, OVERLAP], sort_keys=True)
         self.root.mkdir(parents=True, exist_ok=True)
         files = {p.relative_to(self.root).as_posix(): p
@@ -394,12 +345,13 @@ def citation_ids(answer):
 
     return cited
 
-def answer_question(question, search, client, model, history, do_rewrite, top, min_similarity):
+def answer_question(question, search, client, model, history, do_rewrite, top, min_similarity,
+                    rewrite_model=QUERY_MODEL):
     start = time.perf_counter()
     if not search.chunks:
         print("Knowledge base is empty. Add documents and type /refresh.")
         return
-    query = rewrite(client, question, history, QUERY_MODEL) if do_rewrite else question
+    query = rewrite(client, question, history, rewrite_model) if do_rewrite else question
     print("Search:", query)
     results = search.retrieve([question, query], top, min_similarity)
     # Conservative character estimate, not a tokenizer; reserve space for output.
@@ -460,14 +412,20 @@ def main():
     client = Ollama(args.context, args.keep_alive)
     index = None
     try:
-        print("VMT LOCAL RAG v3.0 — local Ollama + SQLite + NumPy + BM25")
+        print("VMT LOCAL RAG v3.1 — local Ollama + SQLite + NumPy + BM25")
         installed = client.models()
-        model = args.model if ":" in args.model else args.model + ":latest"
-        if not args.index_only and (model not in installed or model.endswith(":cloud")):
-            raise OllamaError(f"Choose an installed local model: {model}")
-        do_rewrite = not args.no_rewrite and QUERY_MODEL in installed
+        router = ModelRouter(installed=set(installed))
+        client.embedding_model = router.resolve("embedding")
+        requested_model = args.model if ":" in args.model else args.model + ":latest"
+        model = requested_model if args.index_only else router.resolve("chat", requested_model)
+        do_rewrite = not args.no_rewrite
+        try:
+            rewrite_model = router.resolve("query_rewrite")
+        except LookupError:
+            do_rewrite = False
+            rewrite_model = QUERY_MODEL
         if not do_rewrite and not args.no_rewrite:
-            print(f"Query rewriting disabled; {QUERY_MODEL} is missing.")
+            print(f"Query rewriting disabled; {rewrite_model} is missing.")
         index = Index(args.index, args.documents, client)
         index.refresh(installed)
         search = Search(*index.load(), client)
@@ -476,10 +434,10 @@ def main():
         if args.index_only:
             return 0
         if args.ask:
-            answer_question(args.ask, search, client, model, history, do_rewrite, args.top, args.min_similarity)
+            answer_question(args.ask, search, client, model, history, do_rewrite, args.top, args.min_similarity, rewrite_model)
             return 0
         print(HELP)
-        aliases = {"/gemma": CHAT_MODEL, "/qwen": QUERY_MODEL, "/deepseek": REASONING_MODEL}
+        aliases = {"/gemma": "chat", "/qwen": "query_rewrite", "/deepseek": "reasoning"}
         while True:
             try:
                 question = input("\nVMT > ").strip()
@@ -489,10 +447,10 @@ def main():
                 if command in {"/exit", "exit"}:
                     return 0
                 if command in aliases:
-                    if aliases[command] in installed:
-                        model = aliases[command]
-                    else:
-                        print("Model not installed:", aliases[command])
+                    try:
+                        model = router.resolve(aliases[command])
+                    except LookupError:
+                        print("Model not installed:", router.defaults.get(aliases[command], ""))
                     print("Active model:", model)
                 elif command == "/model":
                     print(model)
@@ -505,7 +463,7 @@ def main():
                     print(dict(Counter(c.source for c in search.chunks)))
                     print(f"Vectors: {search.vectors.shape}; RAM: {search.vectors.nbytes / 1024**2:.2f} MiB")
                 elif command == "/rewrite":
-                    do_rewrite = not do_rewrite and QUERY_MODEL in installed
+                    do_rewrite = not do_rewrite and rewrite_model in installed
                     print("Query rewriting:", do_rewrite)
                 elif command == "/clear":
                     history.clear()
@@ -515,7 +473,7 @@ def main():
                 elif command.startswith("/"):
                     print("Unknown command. Type /help.")
                 else:
-                    answer_question(question, search, client, model, history, do_rewrite, args.top, args.min_similarity)
+                    answer_question(question, search, client, model, history, do_rewrite, args.top, args.min_similarity, rewrite_model)
             except EOFError:
                 return 0
             except KeyboardInterrupt:

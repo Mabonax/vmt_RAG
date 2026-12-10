@@ -117,10 +117,10 @@ class RAGTests(unittest.TestCase):
         pdf.write(self.docs / "scan.pdf")
         self.assertEqual(rag.extract(self.docs / "scan.pdf", self.docs), [])
 
-    def test_stream(self):
-        response = io.BytesIO(b'{"message":{"content":"Hello"},"done":false}\n{"message":{"content":" world"},"done":true}\n')
-        with patch.object(rag.Ollama, "request", return_value=response):
-            self.assertEqual(rag.Ollama().chat("model", "system", "prompt", stream=True), "Hello world")
+    def test_stream_adapter(self):
+        with patch.object(rag.Ollama, "stream_chat", return_value=iter(["Hello", " world"])):
+            with patch("builtins.print"):
+                self.assertEqual(rag.Ollama().chat("model", "system", "prompt", stream=True), "Hello world")
 
     def test_end_to_end_mock(self):
         self.write("moya.txt", "Moya budget R125,000.")
