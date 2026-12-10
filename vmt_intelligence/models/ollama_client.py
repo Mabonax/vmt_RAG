@@ -54,11 +54,14 @@ class OllamaClient:
         return vectors / norms
 
     def chat(self, model: str, messages: list[dict], *, options: dict | None = None,
-             keep_alive: str = "0") -> dict:
-        return self.request("/api/chat", {
+             keep_alive: str = "0", tools: list[dict] | None = None) -> dict:
+        payload = {
             "model": model, "messages": messages, "stream": False,
             "options": options or {}, "keep_alive": keep_alive,
-        })
+        }
+        if tools:
+            payload["tools"] = tools
+        return self.request("/api/chat", payload)
 
     def stream_chat(self, model: str, messages: list[dict], *, options: dict | None = None,
                     keep_alive: str = "0"):
