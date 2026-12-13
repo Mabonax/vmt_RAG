@@ -132,19 +132,35 @@ are not part of this API foundation. The host must supply and validate compatibl
 local backends. Faster Whisper may download its selected model on first use; provision model files and network access deliberately for offline deployments.
 
 
-### Video frame analysis
+### Unified multimodal video analysis
 
 - `POST /v1/video/analyze`: authenticated multipart upload with `file` (MP4,
   M4V, MOV, AVI, MKV or WebM), optional `interval` (1–60 seconds),
-  `max_frames` (1–20), `question` and `include_ocr`.
-- Install the optional `requirements-video.txt` package to enable the OpenCV
-  decoder. Frames are sampled at bounded timestamps and passed to the configured
-  local vision model. Optional OCR is performed against the sampled frames.
-- `VMT_MAX_VIDEO_BYTES` defaults to 100 MB; `VMT_MAX_VIDEO_DURATION` defaults
-  to 900 seconds.
-- This endpoint analyses visual frames only. It does not extract or transcribe
-  the video's audio track. The response explicitly marks audio analysis as
-  `not_configured`.
+  `max_frames` (1–20), `question`, `include_ocr`, `include_audio` and
+  optional speech `language` code.
+- Install `requirements-video.txt` for the OpenCV decoder. Install Faster
+  Whisper using `requirements-speech.txt` and set `VMT_ENABLE_SPEECH=1`
+  to enable local transcription. FFmpeg and ffprobe must also be installed
+  on the host and available on PATH for audio extraction.
+- Audio is opt-in: set multipart field `include_audio=true`. The first audio
+  stream is extracted to temporary mono 16 kHz WAV, transcribed through the
+  existing SpeechEngine, then combined with timestamped frame descriptions
+  and optional OCR events in a chronologically sorted `timeline`.
+- The response includes `audio_analysis` with `not_requested`,
+  `no_audio_track`, `transcribed` or `no_speech_detected`, as well as
+  `audio_transcript`, `audio_transcript_segments`, `frames`, `ocr_frames`
+  and `timeline`. Speech timestamps are relative to the extracted audio
+  timeline; frame and OCR timestamps are sampled from the video timeline.
+- `VMT_MAX_VIDEO_BYTES` defaults to 100 MB; `VMT_MAX_VIDEO_DURATION`
+  defaults to 900 seconds. `VMT_FFMPEG_TIMEOUT` defaults to three times
+  the duration limit plus 30 seconds; `VMT_MAX_EXTRACTED_AUDIO_BYTES`
+  defaults to 100 MB. Optional `VMT_FFMPEG_BINARY` and
+  `VMT_FFPROBE_BINARY` override executable discovery.
+- FFmpeg is invoked with a fixed argument list (no shell), explicit first-audio
+  stream mapping, a duration cap and a temporary output path. Audio and video
+  uploads are deleted after processing. No uploaded media is automatically
+  indexed. This is synchronous processing; background jobs and progress
+  reporting remain future work.
 
 
 ### Local text-to-speech
