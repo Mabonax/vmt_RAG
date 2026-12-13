@@ -117,6 +117,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
     privileged_token = admin_token if admin_token is not None else os.getenv("VMT_API_ADMIN_TOKEN", token)
     answer_model = model or os.getenv("VMT_CHAT_MODEL", "gemma4:12b")
     service_lock = RLock()
+    model_lock = RLock()
     agent_principal = ContextVar("vmt_agent_principal", default="default")
     rate_lock = RLock()
     request_windows: dict[str, deque] = {}
@@ -297,8 +298,9 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                             "citation_ids_valid": True}
                 prompt = json.dumps({"question": payload.question, "evidence": evidence},
                                     ensure_ascii=False)
-                answer = current.client.chat(resolved_model, SYSTEM, prompt,
-                                             stream=False, max_output=payload.max_output)
+                with model_lock:
+                    answer = current.client.chat(resolved_model, SYSTEM, prompt,
+                                                 stream=False, max_output=payload.max_output)
         except LookupError:
             raise HTTPException(status_code=503, detail="Configured local answer model is not installed.")
         except ValueError as exc:
@@ -386,6 +388,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                 chat_options={"temperature": 0.1, "num_ctx": int(os.getenv("VMT_AGENT_CONTEXT", "8192")),
                               "num_predict": int(os.getenv("VMT_AGENT_MAX_OUTPUT", "1200"))},
                 keep_alive=os.getenv("VMT_AGENT_KEEP_ALIVE", "5m"),
+                model_lock=model_lock,
             )
         except LookupError:
             raise HTTPException(status_code=503, detail="Configured local agent model is not installed.")
