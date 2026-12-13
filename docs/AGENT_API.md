@@ -1,0 +1,72 @@
+# Authenticated agent API
+
+The agent API is an additional tool-using interface. The existing `POST /v1/query`
+remains the deterministic retrieval-and-answer endpoint and is unchanged.
+
+## Endpoints
+
+### `GET /v1/tools`
+
+Requires a valid bearer token. Returns the tools currently registered by the host,
+including their group, risk class and whether approval is required.
+
+### `POST /v1/agent`
+
+Requires a valid bearer token and resolves the caller to the configured principal.
+
+Request:
+
+```json
+{
+  "question": "What does the policy say about records retention?",
+  "max_tool_rounds": 3
+}
+```
+
+The model can request only functions published by the host registry. The initial
+catalogue contains `search_knowledge_base`. It searches only indexed documents
+for which the authenticated principal has an explicit read grant. The principal
+identifier is injected by the API; it is not a model-supplied argument.
+
+Response fields include `answer`, `model`, `rounds`, `tool_calls` and
+`request_id`. Model-generated answers should still be checked against their
+supporting evidence for consequential decisions.
+
+## Configuration
+
+- `VMT_API_TOKEN`: required bearer token for protected API routes.
+- `VMT_API_PRINCIPALS`: optional JSON object mapping bearer tokens to principal IDs.
+  Example: `{"token-for-alice":"alice","token-for-bob":"bob"}`.
+- `VMT_CHAT_MODEL`: local Ollama chat model (default `gemma4:12b`).
+- `VMT_OLLAMA_URL`: Ollama URL (default `http://127.0.0.1:11434`).
+- `VMT_AGENT_MODEL_TIMEOUT`: model request timeout in seconds (default 180).
+- `VMT_TOOL_AUDIT_DB`: SQLite audit database path (default
+  `.rag_index/tool_audit.sqlite3`).
+
+Tool audit rows contain request ID, authenticated principal, tool name, status,
+duration and error type. Raw arguments, document text and model output are not
+written to the audit log.
+
+## Security and current boundaries
+
+- The model proposes calls; the host registry validates arguments and applies
+  risk and permission policy before invoking a handler.
+- Unknown tools and unexpected arguments are rejected. Nested object schemas,
+  primitive types, enums, length/range limits and array limits are validated.
+- Non-read tools require explicit host approval. No write, external-network,
+  arbitrary SQL or code-execution tool is registered in this release.
+- Tool concurrency and result sizes are bounded. A timed-out Python worker cannot
+  be forcibly terminated; the worker pool remains bounded and the slot is held
+  until that worker actually exits. Do not register untrusted long-running handlers.
+- Retrieved document text and tool results are untrusted evidence, not instructions.
+- The API remains single-host. The SQLite audit log and document store are not a
+  distributed multi-tenant audit or identity platform.
+- Ollama model tool-calling compatibility must be verified against the actual
+  configured model on the deployment hardware.
+
+## Tests
+
+The agent API tests use a deterministic fake model and a real temporary document
+store. They verify bearer authentication, tool discovery, ACL isolation and audit
+metadata without requiring a live Ollama server. Live model/GPU acceptance remains
+a separate deployment check.
