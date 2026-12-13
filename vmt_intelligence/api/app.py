@@ -257,7 +257,8 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
     @app.post("/v1/documents", status_code=202, dependencies=[Depends(authorize_admin)])
     async def upload_document(file: UploadFile = File(...),
                               classification: str = Form("internal"),
-                              description: str = Form("")):
+                              description: str = Form(""),
+                              owner: str = Form("system")):
         raw_name = (file.filename or "").replace("\\", "/").split("/")[-1]
         filename = re.sub(r"[^A-Za-z0-9._ -]", "_", raw_name).strip(" .")[:160]
         if not filename or filename in {".", ".."}:
@@ -268,6 +269,9 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             raise HTTPException(status_code=422, detail="Invalid document classification.")
         if len(description) > 1000:
             raise HTTPException(status_code=422, detail="Description is too long.")
+        owner = owner.strip()
+        if not owner or len(owner) > 120:
+            raise HTTPException(status_code=422, detail="Owner must be 1 to 120 characters.")
         staging = documents_root / ".staging"
         staging.mkdir(parents=True, exist_ok=True)
         temporary = staging / f"{uuid4().hex}.upload"
@@ -295,7 +299,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                     relative_path=relative_path, storage_path=destination,
                     content_type=(file.content_type or "application/octet-stream")[:255],
                     size_bytes=size, sha256=digest.hexdigest(),
-                    classification=classification, description=description.strip())
+                    classification=classification, description=description.strip(), owner=owner)
             except Exception:
                 destination.unlink(missing_ok=True)
                 destination.parent.rmdir()
@@ -324,6 +328,55 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         if not 1 <= limit <= 100:
             raise HTTPException(status_code=422, detail="Invalid pagination values.")
         return {"jobs": store.list_jobs(limit=limit)}
+
+    @app.get("/v1/documents/{document_id}/versions", dependencies=[Depends(authorize)])
+    def list_document_versions(document_id: str):
+        if store.get_document(document_id) is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return {"document_id": document_id, "versions": store.list_versions(document_id)}
+
+    @app.post("/v1/documents/{document_id}/versions", status_code=202,
+              dependencies=[Depends(authorize_admin)])
+    async def upload_document_version(document_id: str, file: UploadFile = File(...)):
+        current_document = store.get_document(document_id)
+        if current_document is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        incoming_name = (file.filename or "").replace("\\", "/").split("/")[-1]
+        if Path(incoming_name).suffix.lower() != Path(current_document["filename"]).suffix.lower():
+            raise HTTPException(status_code=415, detail="A new version must use the original file format.")
+        staging = documents_root / ".staging"
+        staging.mkdir(parents=True, exist_ok=True)
+        temporary = staging / f"{uuid4().hex}.upload"
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with temporary.open("xb") as output:
+                while True:
+                    block = await file.read(1024 * 1024)
+                    if not block:
+                        break
+                    size += len(block)
+                    if size > MAX_DOCUMENT_BYTES:
+                        raise HTTPException(status_code=413, detail="Document exceeds the 100 MiB upload limit.")
+                    digest.update(block)
+                    output.write(block)
+            try:
+                updated = store.add_version(document_id, temporary,
+                    content_type=(file.content_type or "application/octet-stream")[:255],
+                    size_bytes=size, sha256=digest.hexdigest())
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc))
+            if updated is None:
+                raise HTTPException(status_code=404, detail="Document not found.")
+        except HTTPException:
+            temporary.unlink(missing_ok=True)
+            raise
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail="Document version could not be stored.")
+        finally:
+            await file.close()
+        return updated
 
     @app.get("/v1/documents/{document_id}", dependencies=[Depends(authorize)])
     def get_document(document_id: str):

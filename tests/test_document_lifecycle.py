@@ -26,14 +26,16 @@ class DocumentStoreTests(unittest.TestCase):
         return self.store.create_document(
             document_id=document_id, filename="policy.txt",
             relative_path="doc-001/policy.txt", storage_path=source,
-            content_type="text/plain", size_bytes=26, sha256="a" * 64,
-            classification="internal", description="Records policy",
+            content_type="text/plain", size_bytes=25, sha256="a" * 64,
+            classification="internal", description="Records policy", owner="Records Office",
         )
 
     def test_create_document_enqueues_durable_job(self):
         doc = self.create()
         self.assertEqual(doc["status"], "queued")
         self.assertEqual(doc["classification"], "internal")
+        self.assertEqual(doc["owner"], "Records Office")
+        self.assertEqual(len(self.store.list_versions(doc["id"])), 1)
         jobs = self.store.list_jobs()
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["status"], "queued")
@@ -71,7 +73,7 @@ class DocumentStoreTests(unittest.TestCase):
         archived = self.store.archive_document(doc["id"])
         self.assertEqual(archived["status"], "archived")
         self.assertFalse((self.documents / "doc-001" / "policy.txt").exists())
-        self.assertTrue((self.archive / "doc-001" / "policy.txt").exists())
+        self.assertTrue((self.archive / "doc-001" / "versions" / "v1" / "policy.txt").exists())
         self.assertEqual(self.store.archive_document(doc["id"])["status"], "archived")
 
     def test_list_supports_status_filter_and_pagination(self):
@@ -102,6 +104,23 @@ class DocumentStoreTests(unittest.TestCase):
             worker.stop()
         self.assertEqual(self.store.get_document(doc["id"])["status"], "indexed")
         self.assertEqual(self.store.list_jobs()[0]["status"], "succeeded")
+
+
+    def test_new_version_preserves_previous_file_and_updates_current(self):
+        doc = self.create()
+        staged = self.documents / ".staging" / "next.upload"
+        staged.parent.mkdir(parents=True)
+        staged.write_text("Retention is ten years.", encoding="utf-8")
+        updated = self.store.add_version(
+            doc["id"], staged, content_type="text/plain",
+            size_bytes=23, sha256="b" * 64,
+        )
+        self.assertEqual(updated["version"], 2)
+        self.assertEqual(updated["status"], "queued")
+        self.assertEqual((self.documents / doc["relative_path"]).read_text(), "Retention is ten years.")
+        self.assertEqual((self.archive / doc["id"] / "versions" / "v1" / "policy.txt").read_text(),
+                         "Retention is seven years.")
+        self.assertEqual([v["version"] for v in self.store.list_versions(doc["id"])], [2, 1])
 
 
 if __name__ == "__main__":

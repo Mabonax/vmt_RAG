@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 import sqlite3
-from threading import Event, Lock, Thread
+from threading import Event, Thread
 import time
 from typing import Callable
 from uuid import uuid4
@@ -44,6 +45,7 @@ class DocumentStore:
                     sha256 TEXT NOT NULL,
                     classification TEXT NOT NULL,
                     description TEXT NOT NULL DEFAULT '',
+                    owner TEXT NOT NULL DEFAULT 'system',
                     status TEXT NOT NULL,
                     version INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
@@ -66,7 +68,21 @@ class DocumentStore:
                 );
                 CREATE INDEX IF NOT EXISTS ingestion_jobs_claim_idx
                     ON ingestion_jobs(status, available_at, created_at);
+                CREATE TABLE IF NOT EXISTS document_versions (
+                    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    version INTEGER NOT NULL,
+                    filename TEXT NOT NULL,
+                    storage_path TEXT NOT NULL,
+                    content_type TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY(document_id, version)
+                );
             """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(documents)")}
+            if "owner" not in columns:
+                db.execute("ALTER TABLE documents ADD COLUMN owner TEXT NOT NULL DEFAULT 'system'")
 
     @contextmanager
     def _connect(self):
@@ -90,30 +106,36 @@ class DocumentStore:
             return None
         return {key: row[key] for key in (
             "id", "filename", "relative_path", "content_type", "size_bytes",
-            "sha256", "classification", "description", "status", "version",
+            "sha256", "classification", "description", "owner", "status", "version",
             "created_at", "updated_at", "archived_at", "error"
         )}
 
     def create_document(self, *, document_id: str, filename: str, relative_path: str,
                         storage_path: Path, content_type: str, size_bytes: int,
                         sha256: str, classification: str, description: str,
-                        max_attempts: int = 3):
+                        owner: str = "system", max_attempts: int = 3):
         now = utc_now()
         job_id = uuid4().hex
         with self._connect() as db:
             db.execute(
                 """INSERT INTO documents
                 (id, filename, relative_path, storage_path, content_type, size_bytes,
-                 sha256, classification, description, status, version, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 1, ?, ?)""",
+                 sha256, classification, description, owner, status, version, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 1, ?, ?)""",
                 (document_id, filename, relative_path, str(storage_path), content_type,
-                 size_bytes, sha256, classification, description, now, now),
+                 size_bytes, sha256, classification, description, owner, now, now),
             )
             db.execute(
                 """INSERT INTO ingestion_jobs
                 (id, document_id, status, attempts, max_attempts, available_at, created_at, updated_at)
                 VALUES (?, ?, 'queued', 0, ?, ?, ?, ?)""",
                 (job_id, document_id, max_attempts, time.time(), now, now),
+            )
+            db.execute(
+                """INSERT INTO document_versions
+                (document_id, version, filename, storage_path, content_type, size_bytes, sha256, created_at)
+                VALUES (?, 1, ?, ?, ?, ?, ?, ?)""",
+                (document_id, filename, str(storage_path), content_type, size_bytes, sha256, now),
             )
         return self.get_document(document_id)
 
@@ -122,6 +144,89 @@ class DocumentStore:
             return self._document(db.execute(
                 "SELECT * FROM documents WHERE id=?", (document_id,)
             ).fetchone())
+
+    def list_versions(self, document_id: str):
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT version, filename, content_type, size_bytes, sha256, created_at
+                   FROM document_versions WHERE document_id=? ORDER BY version DESC""",
+                (document_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_version(self, document_id: str, staged_path: Path, *,
+                    content_type: str, size_bytes: int, sha256: str):
+        staged_path = Path(staged_path).resolve()
+        if not staged_path.is_relative_to(self.documents_root) or not staged_path.exists():
+            raise ValueError("Staged version is outside the managed document directory.")
+        now = utc_now()
+        job_id = uuid4().hex
+        moved_old = None
+        active_path = None
+        moved_new = False
+        try:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+                if row is None:
+                    return None
+                if row["status"] == "archived":
+                    raise ValueError("Archived documents cannot receive new versions.")
+                if row["status"] == "processing":
+                    raise ValueError("Wait for the current ingestion job to finish before adding a version.")
+                active_path = Path(row["storage_path"]).resolve()
+                if not active_path.is_relative_to(self.documents_root) or not active_path.exists():
+                    raise ValueError("Current document file is missing or outside the managed directory.")
+                old_version = int(row["version"])
+                archive_dir = self.archive_root / document_id / "versions" / f"v{old_version}"
+                archive_dir.mkdir(parents=True, exist_ok=True)
+                moved_old = archive_dir / row["filename"]
+                os.replace(active_path, moved_old)
+                os.replace(staged_path, active_path)
+                moved_new = True
+                db.execute(
+                    """INSERT OR IGNORE INTO document_versions
+                    (document_id, version, filename, storage_path, content_type, size_bytes, sha256, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (document_id, old_version, row["filename"], str(moved_old),
+                     row["content_type"], row["size_bytes"], row["sha256"], row["updated_at"]),
+                )
+                db.execute(
+                    "UPDATE document_versions SET storage_path=? WHERE document_id=? AND version=?",
+                    (str(moved_old), document_id, old_version),
+                )
+                new_version = old_version + 1
+                db.execute(
+                    """INSERT INTO document_versions
+                    (document_id, version, filename, storage_path, content_type, size_bytes, sha256, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (document_id, new_version, row["filename"], str(active_path),
+                     content_type, size_bytes, sha256, now),
+                )
+                db.execute(
+                    """UPDATE documents SET content_type=?, size_bytes=?, sha256=?,
+                       version=?, status='queued', updated_at=?, error=NULL WHERE id=?""",
+                    (content_type, size_bytes, sha256, new_version, now, document_id),
+                )
+                db.execute(
+                    "UPDATE ingestion_jobs SET status='cancelled', updated_at=? WHERE document_id=? AND status='queued'",
+                    (now, document_id),
+                )
+                db.execute(
+                    """INSERT INTO ingestion_jobs
+                    (id, document_id, status, attempts, max_attempts, available_at, created_at, updated_at)
+                    VALUES (?, ?, 'queued', 0, 3, ?, ?, ?)""",
+                    (job_id, document_id, time.time(), now, now),
+                )
+        except Exception:
+            if moved_new and active_path and active_path.exists():
+                staged_path.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(active_path, staged_path)
+            if moved_old and moved_old.exists() and active_path:
+                active_path.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(moved_old, active_path)
+            raise
+        return self.get_document(document_id)
 
     def get_storage_path(self, document_id: str) -> Path | None:
         with self._connect() as db:
@@ -238,7 +343,7 @@ class DocumentStore:
         source = Path(row["storage_path"]).resolve()
         if not source.is_relative_to(self.documents_root):
             raise ValueError("Document storage path is outside the managed document directory.")
-        target_dir = self.archive_root / document_id
+        target_dir = self.archive_root / document_id / "versions" / f"v{row['version']}"
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / row["filename"]
         if source.exists():
@@ -250,6 +355,10 @@ class DocumentStore:
                     """UPDATE documents SET storage_path=?, status='archived',
                        archived_at=?, updated_at=?, error=NULL WHERE id=?""",
                     (str(target), now, now, document_id),
+                )
+                db.execute(
+                    "UPDATE document_versions SET storage_path=? WHERE document_id=? AND version=?",
+                    (str(target), document_id, row["version"]),
                 )
                 db.execute(
                     "UPDATE ingestion_jobs SET status='cancelled', updated_at=? WHERE document_id=? AND status IN ('queued','running')",

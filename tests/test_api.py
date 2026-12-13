@@ -121,6 +121,7 @@ class ApiSecurityTests(unittest.TestCase):
             body = response.json()
             self.assertEqual(body["status"], "queued")
             self.assertEqual(body["classification"], "confidential")
+            self.assertEqual(body["owner"], "POA Records Office")
             self.assertEqual(body["size_bytes"], 25)
             self.assertTrue((root / "documents" / body["relative_path"]).exists())
             listed = client.get("/v1/documents", headers={"Authorization":"Bearer user-token"})
@@ -151,6 +152,26 @@ class ApiSecurityTests(unittest.TestCase):
             self.assertEqual(archived.json()["status"], "archived")
             self.assertFalse((root / "documents" / uploaded["relative_path"]).exists())
             self.assertTrue((root / "archive" / uploaded["id"] / "policy.txt").exists())
+
+
+    def test_document_version_endpoint_preserves_history(self):
+        import tempfile
+        from pathlib import Path
+        from vmt_intelligence.documents.lifecycle import DocumentStore
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = DocumentStore(root / "metadata.sqlite3", root / "documents", root / "archive")
+            client = TestClient(create_app(engine=FakeEngine(), api_token="secret",
+                background_worker=False, document_store=store))
+            headers = {"Authorization": "Bearer secret"}
+            original = client.post("/v1/documents", headers=headers,
+                files={"file": ("policy.txt", b"Retention is seven years.", "text/plain")}).json()
+            updated = client.post(f"/v1/documents/{original['id']}/versions", headers=headers,
+                files={"file": ("policy.txt", b"Retention is ten years.", "text/plain")})
+            self.assertEqual(updated.status_code, 202)
+            self.assertEqual(updated.json()["version"], 2)
+            history = client.get(f"/v1/documents/{original['id']}/versions", headers=headers)
+            self.assertEqual([v["version"] for v in history.json()["versions"]], [2, 1])
 
 
 if __name__ == "__main__":

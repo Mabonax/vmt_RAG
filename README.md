@@ -38,7 +38,8 @@ uv run rag.py
 Ensure Ollama is already running before starting RAG. Pull the embedding and
 answer models only if missing. Put documents in `documents/`, then run
 `/refresh` after adding or changing files. Supported ingestion formats are
-TXT, Markdown, CSV, PDF, DOCX, HTML, JSON and XML. Each source file is limited
+TXT, Markdown, CSV, PDF, DOCX, HTML, JSON and XML. Uploads create managed records, durable processing jobs and an initial
+version. Administrators can add new versions and archive records. Each source file is limited
 to 100 MiB by the core indexer; oversized or unreadable files are reported as
 failed and are not indexed.
 
@@ -63,6 +64,11 @@ uv run uvicorn vmt_intelligence.api.app:app --host 127.0.0.1 --port 8765
 - `GET /v1/capabilities` lists implemented interfaces and optional integrations.
 - `POST /v1/retrieve` accepts `{"query":"...","top":5}`.
 - `POST /v1/query` accepts `{"question":"...","top":5,"max_output":1200}`.
+- `POST /v1/documents` accepts multipart uploads and requires the admin bearer token.
+- `GET /v1/documents` lists metadata; `GET /v1/documents/{id}` retrieves one record.
+- `GET /v1/documents/{id}/versions` lists retained versions; `POST /v1/documents/{id}/versions` uploads a new version (admin only).
+- `GET /v1/documents/jobs` lists durable ingestion jobs (admin only).
+- `POST /v1/documents/{id}/retry` retries failed ingestion; `POST /v1/documents/{id}/archive` archives the record.
 - `POST /v1/documents/refresh` requires the admin bearer token and accepts `{"force":false}`.
 
 Use `Authorization: Bearer <token>` on protected endpoints. The upload route is admin-only; metadata listing is available to authenticated API clients. The background worker retries transient failures up to three attempts with backoff. If
@@ -75,7 +81,9 @@ isolated tests; it is not enabled by the module-level production app.
 Keep the API bound to loopback unless it is behind TLS, authentication,
 network-level access controls and a production ASGI deployment. Do not expose
 Ollama's port 11434 publicly. The API currently has a single shared index and
-does not provide tenant isolation or per-user document permissions.
+does not provide tenant isolation or per-user document permissions. Owner and
+classification fields are descriptive metadata, not access-control identities.
+The background worker is single-host and uses a durable SQLite queue.
 
 ## Optional integrations
 

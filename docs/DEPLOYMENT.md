@@ -20,7 +20,7 @@ firewall policy, secrets manager or host security review.
    generate them with a password manager or a cryptographically secure
    generator. Do not commit `.env`.
 3. Ensure the `documents/` directory contains only files intended for this
-   service. The container mounts it read-only.
+   service. The container mounts it read/write for authenticated document uploads; archived versions are stored separately.
 4. Confirm the configured Ollama model tags match `ollama list`.
 
 ## Start
