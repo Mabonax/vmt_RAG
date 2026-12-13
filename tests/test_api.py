@@ -48,7 +48,7 @@ class ApiSecurityTests(unittest.TestCase):
         root = Path(folder.name)
         store = DocumentStore(root / "metadata.sqlite3", root / "documents", root / "archive")
         source = root / "documents" / "demo.txt"
-        source.parent.mkdir(parents=True)
+        source.parent.mkdir(parents=True, exist_ok=True)
         source.write_text("Project budget R125,000.", encoding="utf-8")
         store.create_document(document_id="demo-doc", filename="demo.txt",
             relative_path="demo.txt", storage_path=source, content_type="text/plain",
