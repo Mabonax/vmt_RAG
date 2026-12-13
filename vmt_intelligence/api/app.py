@@ -27,6 +27,7 @@ from vmt_intelligence.engines.rag import RAGEngine, SYSTEM, citation_ids, contex
 from vmt_intelligence.engines.agent import Agent
 from vmt_intelligence.models.ollama_client import OllamaClient
 from vmt_intelligence.tools.registry import ToolAuditLog, ToolExecutor, ToolRegistry, ToolSpec
+from vmt_intelligence.tools import builtin as builtin_tools
 from vmt_intelligence.models.model_router import ModelRouter
 from vmt_intelligence.models.ollama_client import OllamaError
 from vmt_intelligence.documents.lifecycle import DocumentStore, DocumentWorker
@@ -353,6 +354,69 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             "additionalProperties": False,
         },
     ))
+
+    tool_registry.register(ToolSpec(
+        name="get_current_time",
+        description="Get the current date and time in an IANA timezone. Defaults to Africa/Johannesburg.",
+        handler=builtin_tools.get_current_time, group="utilities", risk="read",
+        timeout_seconds=2,
+        parameters={"type": "object", "properties": {
+            "timezone_name": {"type": "string", "maxLength": 80}},
+            "additionalProperties": False},
+    ))
+    tool_registry.register(ToolSpec(
+        name="calculate",
+        description="Evaluate a basic arithmetic expression using safe numeric operations only.",
+        handler=builtin_tools.calculate, group="utilities", risk="read",
+        timeout_seconds=2,
+        parameters={"type": "object", "properties": {
+            "expression": {"type": "string", "minLength": 1, "maxLength": 160}},
+            "required": ["expression"], "additionalProperties": False},
+    ))
+    tool_registry.register(ToolSpec(
+        name="convert_units",
+        description="Convert supported length, mass, speed, volume and temperature units.",
+        handler=builtin_tools.convert_units, group="utilities", risk="read",
+        timeout_seconds=2,
+        parameters={"type": "object", "properties": {
+            "value": {"type": "number", "minimum": -1000000000000, "maximum": 1000000000000},
+            "from_unit": {"type": "string", "maxLength": 8},
+            "to_unit": {"type": "string", "maxLength": 8}},
+            "required": ["value", "from_unit", "to_unit"], "additionalProperties": False},
+    ))
+
+    external_tools_enabled = os.getenv("VMT_ENABLE_EXTERNAL_TOOLS", "0").strip() == "1"
+    if external_tools_enabled:
+        tool_registry.register(ToolSpec(
+            name="get_weather",
+            description="Get current weather conditions for a named location using Open-Meteo.",
+            handler=builtin_tools.get_weather, group="live_data", risk="external",
+            permissions=("network:read",), timeout_seconds=12, max_result_chars=6000,
+            parameters={"type": "object", "properties": {
+                "location": {"type": "string", "minLength": 1, "maxLength": 120}},
+                "required": ["location"], "additionalProperties": False},
+        ))
+        tool_registry.register(ToolSpec(
+            name="get_weather_forecast",
+            description="Get a daily weather forecast for a named location using Open-Meteo.",
+            handler=builtin_tools.get_weather_forecast, group="live_data", risk="external",
+            permissions=("network:read",), timeout_seconds=12, max_result_chars=8000,
+            parameters={"type": "object", "properties": {
+                "location": {"type": "string", "minLength": 1, "maxLength": 120},
+                "days": {"type": "integer", "minimum": 1, "maximum": 7}},
+                "required": ["location"], "additionalProperties": False},
+        ))
+        if os.getenv("BRAVE_SEARCH_API_KEY", "").strip():
+            tool_registry.register(ToolSpec(
+                name="web_search",
+                description="Search public web pages using the configured Brave Search provider. Cite returned URLs and distinguish sources from model knowledge.",
+                handler=builtin_tools.web_search, group="web", risk="external",
+                permissions=("network:read",), timeout_seconds=12, max_result_chars=9000,
+                parameters={"type": "object", "properties": {
+                    "query": {"type": "string", "minLength": 1, "maxLength": 500},
+                    "count": {"type": "integer", "minimum": 1, "maximum": 10}},
+                    "required": ["query"], "additionalProperties": False},
+            ))
     tool_audit = ToolAuditLog(tool_audit_path or os.getenv("VMT_TOOL_AUDIT_DB", ".rag_index/tool_audit.sqlite3"))
     tool_executor = ToolExecutor(tool_registry, tool_audit)
 
@@ -384,7 +448,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                         "a fact unless it appears in the returned evidence. If evidence is absent, say so."),
                 executor=tool_executor, principal=principal,
                 request_id=request.state.request_id,
-                permissions={"knowledge:read"},
+                permissions={"knowledge:read"} | ({"network:read"} if external_tools_enabled else set()),
                 chat_options={"temperature": 0.1, "num_ctx": int(os.getenv("VMT_AGENT_CONTEXT", "8192")),
                               "num_predict": int(os.getenv("VMT_AGENT_MAX_OUTPUT", "1200"))},
                 keep_alive=os.getenv("VMT_AGENT_KEEP_ALIVE", "5m"),
