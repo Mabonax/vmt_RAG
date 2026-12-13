@@ -87,3 +87,20 @@ class BuiltinToolTests(unittest.TestCase):
             "https://geocoding-api.open-meteo.com/"))
         self.assertTrue(mocked.call_args_list[1].args[0].startswith(
             "https://api.open-meteo.com/"))
+
+
+class ExternalToolPolicyTests(unittest.TestCase):
+    def test_external_read_tool_requires_explicit_network_permission(self):
+        registry = ToolRegistry()
+        registry.register(ToolSpec(
+            name="weather", description="Fetch weather", handler=lambda: {"temp": 20},
+            parameters={"type": "object", "properties": {}, "additionalProperties": False},
+            risk="external", permissions=("network:read",),
+        ))
+        with tempfile.TemporaryDirectory() as folder:
+            executor = ToolExecutor(registry, ToolAuditLog(Path(folder) / "audit.sqlite3"))
+            with self.assertRaises(PermissionError):
+                executor.execute("weather", {}, principal="alice", request_id="no-network")
+            self.assertEqual(executor.execute("weather", {}, principal="alice",
+                                              request_id="network", permissions={"network:read"}),
+                             '{"temp": 20}')
