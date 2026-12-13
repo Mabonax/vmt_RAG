@@ -11,18 +11,22 @@ import hmac
 import json
 import os
 from pathlib import Path
+import hashlib
+import re
 from threading import RLock
 from time import monotonic
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from vmt_intelligence.engines.rag import RAGEngine, SYSTEM, citation_ids, context_for
 from vmt_intelligence.models.model_router import ModelRouter
 from vmt_intelligence.models.ollama_client import OllamaError
+from vmt_intelligence.documents.lifecycle import DocumentStore, DocumentWorker
+from vmt_intelligence.engines.rag import MAX_DOCUMENT_BYTES, SUPPORTED
 
 
 class QueryRequest(BaseModel):
@@ -55,14 +59,37 @@ class RetrieveRequest(BaseModel):
 class RefreshRequest(BaseModel):
     force: bool = False
 
+class DocumentAccessRequest(BaseModel):
+    principals: list[str] = Field(max_length=100)
+
+
 
 def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                api_token: str | None = None, admin_token: str | None = None,
                allow_unauthenticated: bool = False,
-               rate_limit: int | None = None) -> FastAPI:
+               rate_limit: int | None = None, background_worker: bool | None = None,
+               document_store: DocumentStore | None = None,
+               principal_tokens: dict[str, str] | None = None) -> FastAPI:
     """Create an API. Unauthenticated access is opt-in for isolated tests only."""
+    documents_root = document_store.documents_root if document_store else Path(os.getenv("VMT_DOCUMENTS", "documents")).resolve()
+    archive_root = document_store.archive_root if document_store else Path(os.getenv("VMT_ARCHIVE", "document-archive")).resolve()
+    metadata_db = Path(os.getenv("VMT_DOCUMENTS_DB", ".rag_index/documents.sqlite3"))
+    store = document_store or DocumentStore(metadata_db, documents_root, archive_root)
+    worker_enabled = background_worker if background_worker is not None else engine is None
+    worker = None
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        if worker_enabled and worker is not None:
+            worker.start()
+        try:
+            yield
+        finally:
+            if worker is not None:
+                worker.stop()
+
     app = FastAPI(
-        title="VMT Intelligence API", version="0.2.0",
+        title="VMT Intelligence API", version="0.3.0", lifespan=lifespan,
         description="Local document retrieval and evidence-grounded question answering.",
         docs_url="/docs" if os.getenv("VMT_API_DOCS", "0") == "1" else None,
         redoc_url=None,
@@ -103,13 +130,46 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                 if oldest != key:
                     request_windows.pop(oldest, None)
 
-    def authorize(request: Request, authorization: Annotated[str | None, Header()] = None) -> None:
-        check_token(authorization, token, "API authentication")
-        consume_rate_limit(request)
+    configured_principals = principal_tokens
+    if configured_principals is None:
+        try:
+            configured_principals = json.loads(os.getenv("VMT_API_PRINCIPALS") or "{}")
+        except json.JSONDecodeError as exc:
+            raise ValueError("VMT_API_PRINCIPALS must be a JSON object mapping bearer tokens to principal IDs.") from exc
+    if not isinstance(configured_principals, dict) or any(
+        not isinstance(k, str) or not k or not isinstance(v, str)
+        or not re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", v)
+        for k, v in configured_principals.items()
+    ):
+        raise ValueError("API principal mapping must map non-empty tokens to valid principal IDs.")
+    principal_map = dict(configured_principals)
+    if not principal_map and token:
+        principal_map[token] = "default"
 
-    def authorize_admin(request: Request, authorization: Annotated[str | None, Header()] = None) -> None:
+    def resolve_principal(supplied: str | None) -> str:
+        if allow_unauthenticated:
+            return "default"
+        scheme, separator, credentials = (supplied or "").partition(" ")
+        candidate = credentials.strip() if separator and scheme.casefold() == "bearer" else ""
+        if any(character.isspace() for character in candidate):
+            candidate = ""
+        for configured_token, principal_id in principal_map.items():
+            if candidate and hmac.compare_digest(candidate, configured_token):
+                return principal_id
+        if not principal_map:
+            check_token(supplied, token, "API authentication")
+            return "default"
+        raise HTTPException(status_code=401, detail="Valid bearer token required.")
+
+    def authorize(request: Request, authorization: Annotated[str | None, Header()] = None) -> str:
+        principal = resolve_principal(authorization)
+        consume_rate_limit(request)
+        return principal
+
+    def authorize_admin(request: Request, authorization: Annotated[str | None, Header()] = None) -> str:
         check_token(authorization, privileged_token, "Administrative API authentication")
         consume_rate_limit(request)
+        return "admin"
 
     def get_engine() -> RAGEngine:
         nonlocal service
@@ -117,12 +177,14 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             with service_lock:
                 if service is None:
                     service = RAGEngine(
-                        Path(os.getenv("VMT_DOCUMENTS", "documents")),
+                        documents_root,
                         Path(os.getenv("VMT_INDEX", ".rag_index/index.sqlite3")),
                     )
                     service.refresh()
                     service.load()
         return service
+
+    worker = DocumentWorker(store, get_engine, service_lock)
 
     @app.middleware("http")
     async def request_metadata(request: Request, call_next):
@@ -183,25 +245,29 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             "runtime_backends_require_configuration": True,
         }
 
-    @app.post("/v1/retrieve", dependencies=[Depends(authorize)])
-    def retrieve(payload: RetrieveRequest):
+    @app.post("/v1/retrieve")
+    def retrieve(payload: RetrieveRequest, principal: str = Depends(authorize)):
         current = get_engine()
         with service_lock:
-            rows = current.retrieve(payload.query, top=payload.top)
+            allowed_sources = store.accessible_sources(principal)
+            rows = current.retrieve(payload.query, top=payload.top,
+                                    allowed_sources=allowed_sources)
         return {"query": payload.query, "results": [
             {"source": chunk.source, "page": chunk.page, "chunk": chunk.number,
              "score": float(score), "text": chunk.text}
             for chunk, score in rows
         ]}
 
-    @app.post("/v1/query", dependencies=[Depends(authorize)])
-    def query(payload: QueryRequest):
+    @app.post("/v1/query")
+    def query(payload: QueryRequest, principal: str = Depends(authorize)):
         current = get_engine()
         try:
             with service_lock:
                 models = current.client.models()
                 resolved_model = ModelRouter(installed=set(models)).resolve("chat", answer_model)
-                rows = current.retrieve(payload.question, top=payload.top)
+                allowed_sources = store.accessible_sources(principal)
+                rows = current.retrieve(payload.question, top=payload.top,
+                                        allowed_sources=allowed_sources)
                 evidence, sources = context_for(
                     rows, min(16000, max(1800, (current.client.context - 2048) * 2))
                 )
@@ -229,6 +295,195 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             ],
             "citation_ids_valid": cited.issubset(set(range(1, len(sources) + 1))),
         }
+
+    @app.post("/v1/documents", status_code=202, dependencies=[Depends(authorize_admin)])
+    async def upload_document(file: UploadFile = File(...),
+                              classification: str = Form("internal"),
+                              description: str = Form(""),
+                              owner: str = Form("system"),
+                              allowed_principals: str = Form("default")):
+        raw_name = (file.filename or "").replace("\\", "/").split("/")[-1]
+        filename = re.sub(r"[^A-Za-z0-9._ -]", "_", raw_name).strip(" .")[:160]
+        if not filename or filename in {".", ".."}:
+            raise HTTPException(status_code=400, detail="A valid filename is required.")
+        if Path(filename).suffix.lower() not in SUPPORTED:
+            raise HTTPException(status_code=415, detail="Unsupported document format.")
+        if classification not in {"public", "internal", "confidential", "restricted"}:
+            raise HTTPException(status_code=422, detail="Invalid document classification.")
+        if len(description) > 1000:
+            raise HTTPException(status_code=422, detail="Description is too long.")
+        owner = owner.strip()
+        if not owner or len(owner) > 120:
+            raise HTTPException(status_code=422, detail="Owner must be 1 to 120 characters.")
+        grants = sorted(set(part.strip() for part in allowed_principals.split(",") if part.strip()))
+        if not grants or len(grants) > 100 or any(
+            not re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", principal_id) for principal_id in grants
+        ):
+            raise HTTPException(status_code=422, detail="Provide 1 to 100 valid allowed principal IDs.")
+        staging = documents_root / ".staging"
+        staging.mkdir(parents=True, exist_ok=True)
+        temporary = staging / f"{uuid4().hex}.upload"
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with temporary.open("xb") as output:
+                while True:
+                    block = await file.read(1024 * 1024)
+                    if not block:
+                        break
+                    size += len(block)
+                    if size > MAX_DOCUMENT_BYTES:
+                        raise HTTPException(status_code=413, detail="Document exceeds the 100 MiB upload limit.")
+                    digest.update(block)
+                    output.write(block)
+            document_id = uuid4().hex
+            relative_path = f"{document_id}/{filename}"
+            destination = documents_root / relative_path
+            destination.parent.mkdir(parents=True, exist_ok=False)
+            os.replace(temporary, destination)
+            try:
+                document = store.create_document(
+                    document_id=document_id, filename=filename,
+                    relative_path=relative_path, storage_path=destination,
+                    content_type=(file.content_type or "application/octet-stream")[:255],
+                    size_bytes=size, sha256=digest.hexdigest(),
+                    classification=classification, description=description.strip(), owner=owner,
+                    principals=tuple(grants))
+            except Exception:
+                destination.unlink(missing_ok=True)
+                destination.parent.rmdir()
+                raise
+        except HTTPException:
+            temporary.unlink(missing_ok=True)
+            raise
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail="Document could not be stored.")
+        finally:
+            await file.close()
+        return document
+
+    @app.get("/v1/documents")
+    def list_documents(status: str | None = None, limit: int = 50, offset: int = 0,
+                       principal: str = Depends(authorize)):
+        if status and status not in {"queued", "processing", "indexed", "failed", "archived"}:
+            raise HTTPException(status_code=422, detail="Invalid document status.")
+        if not 1 <= limit <= 100 or offset < 0:
+            raise HTTPException(status_code=422, detail="Invalid pagination values.")
+        with service_lock:
+            documents = store.list_documents(status=status, limit=limit, offset=offset,
+                                             principal=principal)
+        return {"documents": documents, "limit": limit, "offset": offset}
+
+    @app.get("/v1/documents/jobs", dependencies=[Depends(authorize_admin)])
+    def list_ingestion_jobs(limit: int = 50):
+        if not 1 <= limit <= 100:
+            raise HTTPException(status_code=422, detail="Invalid pagination values.")
+        return {"jobs": store.list_jobs(limit=limit)}
+
+    @app.get("/v1/documents/{document_id}/versions")
+    def list_document_versions(document_id: str, principal: str = Depends(authorize)):
+        with service_lock:
+            if store.get_document(document_id) is None or not store.can_read_document(document_id, principal):
+                raise HTTPException(status_code=404, detail="Document not found.")
+            versions = store.list_versions(document_id)
+        return {"document_id": document_id, "versions": versions}
+
+    @app.post("/v1/documents/{document_id}/versions", status_code=202,
+              dependencies=[Depends(authorize_admin)])
+    async def upload_document_version(document_id: str, file: UploadFile = File(...)):
+        current_document = store.get_document(document_id)
+        if current_document is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        incoming_name = (file.filename or "").replace("\\", "/").split("/")[-1]
+        if Path(incoming_name).suffix.lower() != Path(current_document["filename"]).suffix.lower():
+            raise HTTPException(status_code=415, detail="A new version must use the original file format.")
+        staging = documents_root / ".staging"
+        staging.mkdir(parents=True, exist_ok=True)
+        temporary = staging / f"{uuid4().hex}.upload"
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with temporary.open("xb") as output:
+                while True:
+                    block = await file.read(1024 * 1024)
+                    if not block:
+                        break
+                    size += len(block)
+                    if size > MAX_DOCUMENT_BYTES:
+                        raise HTTPException(status_code=413, detail="Document exceeds the 100 MiB upload limit.")
+                    digest.update(block)
+                    output.write(block)
+            try:
+                with service_lock:
+                    updated = store.add_version(
+                        document_id, temporary,
+                        content_type=(file.content_type or "application/octet-stream")[:255],
+                        size_bytes=size, sha256=digest.hexdigest(),
+                    )
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc))
+            if updated is None:
+                raise HTTPException(status_code=404, detail="Document not found.")
+        except HTTPException:
+            temporary.unlink(missing_ok=True)
+            raise
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail="Document version could not be stored.")
+        finally:
+            await file.close()
+        return updated
+
+    @app.get("/v1/documents/{document_id}")
+    def get_document(document_id: str, principal: str = Depends(authorize)):
+        with service_lock:
+            document = store.get_document(document_id)
+            if document is None or not store.can_read_document(document_id, principal):
+                raise HTTPException(status_code=404, detail="Document not found.")
+            return document
+
+    @app.get("/v1/documents/{document_id}/acl", dependencies=[Depends(authorize_admin)])
+    def get_document_acl(document_id: str):
+        if store.get_document(document_id) is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return {"document_id": document_id, "grants": store.get_document_acl(document_id)}
+
+    @app.put("/v1/documents/{document_id}/acl", dependencies=[Depends(authorize_admin)])
+    def update_document_acl(document_id: str, payload: DocumentAccessRequest):
+        principals = sorted(set(payload.principals))
+        if any(not re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", value) for value in principals):
+            raise HTTPException(status_code=422, detail="Invalid principal identifier.")
+        with service_lock:
+            grants = store.set_document_acl(document_id, principals)
+        if grants is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return {"document_id": document_id, "grants": grants}
+
+    @app.post("/v1/documents/{document_id}/retry", dependencies=[Depends(authorize_admin)])
+    def retry_document(document_id: str):
+        try:
+            document = store.retry_document(document_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return document
+
+    @app.post("/v1/documents/{document_id}/archive", dependencies=[Depends(authorize_admin)])
+    def archive_document(document_id: str):
+        current = get_engine()
+        try:
+            with service_lock:
+                document = store.archive_document(document_id)
+                if document is not None:
+                    current.refresh()
+                    current.load()
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return document
 
     @app.post("/v1/documents/refresh", dependencies=[Depends(authorize_admin)])
     def refresh(payload: RefreshRequest):

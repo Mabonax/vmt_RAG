@@ -7,12 +7,13 @@ uses Ollama; optional integrations are installed separately.
 ## Production status
 
 The repository is an actively developed foundation, not a certified production
-service. The RAG CLI and SQLite index have regression coverage. The HTTP API
-now fails closed without authentication, separates administrative refresh,
-validates local model availability, serializes access to the shared SQLite
-engine, and exposes health/readiness checks. Production deployment still
-requires environment-specific security review, TLS/reverse proxy, backups,
-monitoring, retention policy, and real-model acceptance tests.
+service. The API has bearer-token protection, readiness checks, a managed document
+registry, durable ingestion queue, version history, archive lifecycle and
+per-document read ACLs. Retrieval filters the allowed source set before
+semantic/BM25 ranking and before evidence enters model context. Production
+deployment still requires environment-specific security review, TLS/reverse
+proxy, backups, monitoring, institutional identity integration and real-model
+acceptance tests.
 
 ## Requirements
 
@@ -51,8 +52,12 @@ uv pip install -r requirements-api.txt
 $env:VMT_API_TOKEN = "use-a-long-random-secret"
 $env:VMT_API_ADMIN_TOKEN = "use-a-different-long-random-secret"
 $env:VMT_DOCUMENTS = "documents"
+$env:VMT_ARCHIVE = "document-archive"
+$env:VMT_DOCUMENTS_DB = ".rag_index/documents.sqlite3"
 $env:VMT_INDEX = ".rag_index/index.sqlite3"
 $env:VMT_CHAT_MODEL = "gemma4:12b"
+# Optional: map each API bearer token to a stable principal ID.
+$env:VMT_API_PRINCIPALS = '{"long-random-token-for-records":"records-team","long-random-token-for-finance":"finance-team"}'
 $env:VMT_API_DOCS = "1" # Optional: enable interactive API docs for local development only
 uv run uvicorn vmt_intelligence.api.app:app --host 127.0.0.1 --port 8765
 ```
@@ -63,6 +68,13 @@ uv run uvicorn vmt_intelligence.api.app:app --host 127.0.0.1 --port 8765
 - `GET /v1/capabilities` lists implemented interfaces and optional integrations.
 - `POST /v1/retrieve` accepts `{"query":"...","top":5}`.
 - `POST /v1/query` accepts `{"question":"...","top":5,"max_output":1200}`.
+- `POST /v1/documents` uploads a file (admin only), including `allowed_principals`.
+- `GET /v1/documents` lists only records granted to the authenticated principal.
+- `GET /v1/documents/{id}` and `GET /v1/documents/{id}/versions` require a read grant.
+- `GET /v1/documents/{id}/acl` and `PUT /v1/documents/{id}/acl` manage read grants (admin only).
+- `POST /v1/documents/{id}/versions` uploads a new version (admin only).
+- `POST /v1/documents/{id}/retry` and `POST /v1/documents/{id}/archive` are admin-only lifecycle operations.
+- `GET /v1/documents/jobs` lists ingestion jobs (admin only).
 - `POST /v1/documents/refresh` requires the admin bearer token and accepts `{"force":false}`.
 
 Use `Authorization: Bearer <token>` on protected endpoints. If
@@ -74,8 +86,15 @@ isolated tests; it is not enabled by the module-level production app.
 
 Keep the API bound to loopback unless it is behind TLS, authentication,
 network-level access controls and a production ASGI deployment. Do not expose
-Ollama's port 11434 publicly. The API currently has a single shared index and
-does not provide tenant isolation or per-user document permissions.
+Ollama's port 11434 publicly. Configure `VMT_API_PRINCIPALS` as a JSON map of
+unique bearer tokens to principal IDs. The legacy single-token configuration
+maps `VMT_API_TOKEN` to `default`. Grant documents through the upload
+`allowed_principals` field or the admin ACL endpoint. Existing registry records
+receive no automatic grants after the ACL migration and must be explicitly
+reviewed. Owner/classification are descriptive metadata, not permissions.
+Files copied manually into the filesystem are excluded from API retrieval until
+registered and granted. The identity layer is token-based, not institutional
+SSO; this is not yet a general multi-tenant deployment.
 
 ## Optional integrations
 
@@ -109,6 +128,9 @@ DeepEval require a curated gold dataset and answer-level evaluation pipeline.
 ## Security and operations
 
 - The API's protected routes fail closed when no token is configured.
+- Retrieval applies document ACL filtering before semantic/BM25 ranking and model context assembly.
+- Queued, processing, failed and archived documents are excluded from retrieval, including while a replacement version is being indexed.
+- Existing registry records have no automatic ACL grants after migration; explicitly grant access.
 - Use a separate admin token for index refresh; never expose refresh to general users.
 - Keep document and SQLite index directories private; the index stores extracted text and vectors.
 - Back up both source documents and the SQLite index; test restore procedures.

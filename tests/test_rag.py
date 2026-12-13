@@ -88,6 +88,16 @@ class RAGTests(unittest.TestCase):
         self.assertEqual(result[0][0].source, "moya.txt")
         self.assertGreater(search.bm25.search("VMT-MOYA-001").max(), 0)
 
+    def test_retrieval_filters_sources_before_ranking(self):
+        self.write("moya.txt", "Moya budget R125,000.")
+        self.write("other.txt", "Other project confidential budget R900,000.")
+        self.index.refresh(self.models)
+        search = rag.Search(*self.index.load(), self.client)
+        result = search.retrieve(["budget"], top=5, allowed_sources={"other.txt"})
+        self.assertTrue(result)
+        self.assertEqual({chunk.source for chunk, _ in result}, {"other.txt"})
+        self.assertEqual(search.retrieve(["budget"], allowed_sources=set()), [])
+
     def test_single_document_bm25(self):
         bm25 = rag.BM25([rag.Chunk("a", None, 1, "reference X123")])
         self.assertGreater(bm25.search("X123")[0], 0)

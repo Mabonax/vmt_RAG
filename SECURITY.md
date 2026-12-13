@@ -24,6 +24,9 @@ complete.
 ## Deployment checklist
 
 - Configure distinct high-entropy `VMT_API_TOKEN` and `VMT_API_ADMIN_TOKEN`.
+- For multiple users/teams, configure `VMT_API_PRINCIPALS` with unique bearer tokens mapped to stable principal IDs; never accept caller-supplied principal headers.
+- Grant document access explicitly through `allowed_principals` or the administrative ACL endpoint. Existing registry records receive no automatic grants after ACL migration and must be reviewed/granted deliberately.
+- Verify retrieval isolation with separate principals before importing confidential documents.
 - Keep port 8765 bound to loopback unless a TLS gateway and firewall protect it.
 - Keep Ollama's API private and restrict the Docker-to-host route.
 - Use private, encrypted storage and backups for documents and SQLite indexes.
