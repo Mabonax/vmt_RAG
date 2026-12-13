@@ -256,11 +256,13 @@ def main() -> None:
         elif transport == "streamable-http":
             host = os.getenv("VMT_MCP_HOST", "127.0.0.1").strip()
             port = int(os.getenv("VMT_MCP_PORT", "8766"))
-            if host not in {"127.0.0.1", "localhost", "::1"} and not os.getenv("VMT_MCP_ALLOWED_HOSTS"):
-                raise RuntimeError("Non-loopback MCP hosting requires VMT_MCP_ALLOWED_HOSTS.")
-            options: dict[str, Any] = {"host": host, "port": port}
             allowed_hosts = [item.strip() for item in os.getenv("VMT_MCP_ALLOWED_HOSTS", "").split(",") if item.strip()]
             allowed_origins = [item.strip() for item in os.getenv("VMT_MCP_ALLOWED_ORIGINS", "").split(",") if item.strip()]
+            if host not in {"127.0.0.1", "localhost", "::1"} and (not allowed_hosts or not allowed_origins):
+                raise RuntimeError(
+                    "Non-loopback MCP hosting requires both VMT_MCP_ALLOWED_HOSTS and VMT_MCP_ALLOWED_ORIGINS."
+                )
+            options: dict[str, Any] = {"host": host, "port": port}
             if allowed_hosts or allowed_origins:
                 from mcp.server.transport_security import TransportSecuritySettings
                 options["transport_security"] = TransportSecuritySettings(
