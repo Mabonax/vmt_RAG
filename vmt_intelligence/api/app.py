@@ -35,6 +35,7 @@ from vmt_intelligence.models.ollama_client import OllamaError
 from vmt_intelligence.documents.lifecycle import DocumentStore, DocumentWorker
 from vmt_intelligence.engines.rag import MAX_DOCUMENT_BYTES, SUPPORTED
 from vmt_intelligence.engines.speech import SpeechEngine
+from vmt_intelligence.engines.adapters.faster_whisper import FasterWhisperBackend
 from vmt_intelligence.engines.vision import VisionEngine
 from vmt_intelligence.engines.ocr import OCREngine, VisionOCRBackend
 
@@ -352,8 +353,18 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         return vision_service
 
     def get_speech_engine() -> SpeechEngine:
+        nonlocal speech_service
+        if speech_service is None and os.getenv("VMT_ENABLE_SPEECH", "0").strip() == "1":
+            speech_service = SpeechEngine(
+                FasterWhisperBackend(
+                    model_size=os.getenv("VMT_SPEECH_MODEL_SIZE", "small"),
+                    device=os.getenv("VMT_SPEECH_DEVICE", "cpu"),
+                    compute_type=os.getenv("VMT_SPEECH_COMPUTE_TYPE", "int8"),
+                ),
+                max_audio_bytes=int(os.getenv("VMT_MAX_AUDIO_BYTES", "50000000")),
+            )
         if speech_service is None:
-            raise HTTPException(status_code=503, detail="Speech-to-text backend is not configured on this server.")
+            raise HTTPException(status_code=503, detail="Speech-to-text backend is not configured. Set VMT_ENABLE_SPEECH=1 and install requirements-speech.txt.")
         return speech_service
 
     def get_ocr_engine() -> OCREngine:
