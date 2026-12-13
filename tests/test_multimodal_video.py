@@ -72,7 +72,7 @@ class MultimodalVideoTests(unittest.TestCase):
             [event["timestamp_seconds"] for event in result.timeline],
             sorted(event["timestamp_seconds"] for event in result.timeline),
         )
-        self.assertEqual(result.timeline[-1]["event_type"], "visual")
+        self.assertEqual(result.timeline[-1]["event_type"], "on_screen_text")
 
     def test_audio_is_not_requested_by_default(self):
         import sys
