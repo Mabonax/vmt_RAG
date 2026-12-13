@@ -501,7 +501,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             raise HTTPException(status_code=422, detail="Text-to-speech synthesis failed.") from exc
 
     @app.post("/v1/video/analyze")
-    async def video_analyze(file: UploadFile = File(...),
+    async def video_analyze(request: Request, file: UploadFile = File(...),
                             interval: float = Form(5.0),
                             max_frames: int = Form(12),
                             question: str = Form("Describe the key events and visual content."),
