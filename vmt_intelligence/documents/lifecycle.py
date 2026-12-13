@@ -1,6 +1,7 @@
 """Document registry and durable ingestion queue for VMT Intelligence."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -67,13 +68,21 @@ class DocumentStore:
                     ON ingestion_jobs(status, available_at, created_at);
             """)
 
+    @contextmanager
     def _connect(self):
         db = sqlite3.connect(self.database, timeout=30)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
-        db.execute("PRAGMA busy_timeout=30000")
-        db.execute("PRAGMA journal_mode=WAL")
-        return db
+        try:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA busy_timeout=30000")
+            db.execute("PRAGMA journal_mode=WAL")
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     @staticmethod
     def _document(row):
@@ -173,10 +182,13 @@ class DocumentStore:
     def complete_job(self, job_id: str, document_id: str):
         now = utc_now()
         with self._connect() as db:
-            db.execute("UPDATE ingestion_jobs SET status='succeeded', updated_at=?, error=NULL WHERE id=?",
-                       (now, job_id))
-            db.execute("UPDATE documents SET status='indexed', updated_at=?, error=NULL WHERE id=?",
-                       (now, document_id))
+            changed = db.execute(
+                "UPDATE ingestion_jobs SET status='succeeded', updated_at=?, error=NULL WHERE id=? AND status='running'",
+                (now, job_id),
+            ).rowcount
+            if changed:
+                db.execute("UPDATE documents SET status='indexed', updated_at=?, error=NULL WHERE id=? AND status='processing'",
+                           (now, document_id))
 
     def fail_job(self, job: dict, error: str):
         now = utc_now()
@@ -185,14 +197,15 @@ class DocumentStore:
         delay = min(2 ** job["attempts"], 300) if retry else 0
         message = error[:1000]
         with self._connect() as db:
-            db.execute(
-                "UPDATE ingestion_jobs SET status=?, available_at=?, updated_at=?, error=? WHERE id=?",
+            changed = db.execute(
+                "UPDATE ingestion_jobs SET status=?, available_at=?, updated_at=?, error=? WHERE id=? AND status='running'",
                 (status, time.time() + delay, now, message, job["id"]),
-            )
-            db.execute(
-                "UPDATE documents SET status=?, updated_at=?, error=? WHERE id=?",
-                (status, now, message, job["document_id"]),
-            )
+            ).rowcount
+            if changed:
+                db.execute(
+                    "UPDATE documents SET status=?, updated_at=?, error=? WHERE id=? AND status != 'archived'",
+                    (status, now, message, job["document_id"]),
+                )
 
     def retry_document(self, document_id: str, *, max_attempts: int = 3):
         now = utc_now()

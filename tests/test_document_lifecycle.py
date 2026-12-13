@@ -1,8 +1,11 @@
 import tempfile
 import unittest
 from pathlib import Path
+from threading import RLock
+from time import monotonic, sleep
+from types import SimpleNamespace
 
-from vmt_intelligence.documents.lifecycle import DocumentStore
+from vmt_intelligence.documents.lifecycle import DocumentStore, DocumentWorker
 
 
 class DocumentStoreTests(unittest.TestCase):
@@ -54,7 +57,11 @@ class DocumentStoreTests(unittest.TestCase):
             db.execute("UPDATE ingestion_jobs SET available_at=0")
         next_job = self.store.claim_job()
         self.store.fail_job(next_job, "second failure")
-        self.store.fail_job(self.store.claim_job(), "final failure")
+        with self.store._connect() as db:
+            db.execute("UPDATE ingestion_jobs SET available_at=0")
+        final_job = self.store.claim_job()
+        self.assertIsNotNone(final_job)
+        self.store.fail_job(final_job, "final failure")
         self.assertEqual(self.store.get_document(doc["id"])["status"], "failed")
         retried = self.store.retry_document(doc["id"])
         self.assertEqual(retried["status"], "queued")
@@ -71,6 +78,30 @@ class DocumentStoreTests(unittest.TestCase):
         self.create()
         self.assertEqual(len(self.store.list_documents(status="queued", limit=1)), 1)
         self.assertEqual(self.store.list_documents(status="indexed"), [])
+
+
+    def test_background_worker_processes_queued_document(self):
+        doc = self.create()
+        class Engine:
+            search = None
+            def refresh(self):
+                return {"updated": 1, "failed": 0}
+            def load(self):
+                self.search = SimpleNamespace(chunks=[SimpleNamespace(source=doc["relative_path"])])
+                return self.search.chunks
+        engine = Engine()
+        worker = DocumentWorker(self.store, lambda: engine, RLock(), poll_seconds=0.02)
+        worker.start()
+        deadline = monotonic() + 3
+        try:
+            while monotonic() < deadline:
+                if self.store.get_document(doc["id"])["status"] == "indexed":
+                    break
+                sleep(0.02)
+        finally:
+            worker.stop()
+        self.assertEqual(self.store.get_document(doc["id"])["status"], "indexed")
+        self.assertEqual(self.store.list_jobs()[0]["status"], "succeeded")
 
 
 if __name__ == "__main__":

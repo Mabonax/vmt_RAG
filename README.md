@@ -65,7 +65,7 @@ uv run uvicorn vmt_intelligence.api.app:app --host 127.0.0.1 --port 8765
 - `POST /v1/query` accepts `{"question":"...","top":5,"max_output":1200}`.
 - `POST /v1/documents/refresh` requires the admin bearer token and accepts `{"force":false}`.
 
-Use `Authorization: Bearer <token>` on protected endpoints. If
+Use `Authorization: Bearer <token>` on protected endpoints. The upload route is admin-only; metadata listing is available to authenticated API clients. The background worker retries transient failures up to three attempts with backoff. If
 `VMT_API_TOKEN` is missing, protected routes return 503 instead of becoming
 open. The refresh route uses `VMT_API_ADMIN_TOKEN` (falls back to the API token
 only if no separate admin token is configured). Unauthenticated mode is only
