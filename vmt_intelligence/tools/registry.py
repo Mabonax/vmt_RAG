@@ -156,7 +156,8 @@ class ToolExecutor:
             if not self._slots.acquire(blocking=False):
                 raise RuntimeError("Tool execution capacity is full.")
             try:
-                context = copy_context()\n                future = self._pool.submit(context.run, spec.handler, **arguments)
+                context = copy_context()
+                future = self._pool.submit(context.run, spec.handler, **arguments)
             except Exception:
                 self._slots.release()
                 raise
