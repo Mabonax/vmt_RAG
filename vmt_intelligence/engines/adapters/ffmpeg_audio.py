@@ -37,7 +37,7 @@ class FFmpegAudioExtractor:
             probe = subprocess.run(
                 [self.ffprobe, "-v", "error", "-select_streams", "a:0",
                  "-show_entries", "stream=index", "-of", "csv=p=0", str(source)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 check=False, timeout=min(self.timeout_seconds, 30), shell=False,
             )
         except subprocess.TimeoutExpired as exc:
@@ -49,12 +49,13 @@ class FFmpegAudioExtractor:
         command = [
             self.ffmpeg, "-nostdin", "-v", "error", "-i", str(source),
             "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000",
-            "-t", str(float(max_duration_seconds)), "-f", "wav", str(target),
+            "-t", str(float(max_duration_seconds)), "-fs", str(self.max_output_bytes),
+            "-f", "wav", str(target),
         ]
         try:
             result = subprocess.run(
-                command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, check=False, timeout=self.timeout_seconds,
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, check=False, timeout=self.timeout_seconds,
                 shell=False,
             )
         except subprocess.TimeoutExpired as exc:
