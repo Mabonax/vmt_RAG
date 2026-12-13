@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import hashlib
 import re
+import tempfile
 from threading import RLock
 from time import monotonic
 from typing import Annotated
@@ -21,6 +22,7 @@ from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator
 
 from vmt_intelligence.engines.rag import RAGEngine, SYSTEM, citation_ids, context_for
@@ -32,6 +34,10 @@ from vmt_intelligence.models.model_router import ModelRouter
 from vmt_intelligence.models.ollama_client import OllamaError
 from vmt_intelligence.documents.lifecycle import DocumentStore, DocumentWorker
 from vmt_intelligence.engines.rag import MAX_DOCUMENT_BYTES, SUPPORTED
+from vmt_intelligence.engines.speech import SpeechEngine
+from vmt_intelligence.engines.adapters.faster_whisper import FasterWhisperBackend
+from vmt_intelligence.engines.vision import VisionEngine
+from vmt_intelligence.engines.ocr import OCREngine, VisionOCRBackend
 
 
 class QueryRequest(BaseModel):
@@ -88,7 +94,10 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                rate_limit: int | None = None, background_worker: bool | None = None,
                document_store: DocumentStore | None = None,
                principal_tokens: dict[str, str] | None = None,
-               agent_client=None, tool_audit_path: str | Path | None = None) -> FastAPI:
+               agent_client=None, tool_audit_path: str | Path | None = None,
+               speech_engine: SpeechEngine | None = None,
+               vision_engine: VisionEngine | None = None,
+               ocr_engine: OCREngine | None = None) -> FastAPI:
     """Create an API. Unauthenticated access is opt-in for isolated tests only."""
     documents_root = document_store.documents_root if document_store else Path(os.getenv("VMT_DOCUMENTS", "documents")).resolve()
     archive_root = document_store.archive_root if document_store else Path(os.getenv("VMT_ARCHIVE", "document-archive")).resolve()
@@ -114,6 +123,9 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         redoc_url=None,
     )
     service = engine
+    speech_service = speech_engine
+    vision_service = vision_engine
+    ocr_service = ocr_engine
     token = api_token if api_token is not None else os.getenv("VMT_API_TOKEN")
     privileged_token = admin_token if admin_token is not None else os.getenv("VMT_API_ADMIN_TOKEN", token)
     answer_model = model or os.getenv("VMT_CHAT_MODEL", "gemma4:12b")
@@ -266,6 +278,160 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             "optional_integrations": ["docling", "sentence-transformers", "langgraph", "mcp", "ragas", "deepeval"],
             "runtime_backends_require_configuration": True,
         }
+
+    # Multimodal uploads are short-lived temporary files, never added to the
+    # knowledge base implicitly. Each capability has a strict extension and size cap.
+    IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+    AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".opus", ".webm", ".mp4"}
+    OCR_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
+
+    async def stage_media(file: UploadFile, allowed: set[str], limit: int) -> tuple[Path, int]:
+        raw_name = (file.filename or "upload").replace("\\", "/").split("/")[-1]
+        suffix = Path(raw_name).suffix.lower()
+        if suffix not in allowed:
+            await file.close()
+            raise HTTPException(status_code=415, detail="Unsupported media file extension.")
+        temp_root = Path(os.getenv("VMT_MEDIA_TEMP", ".rag_index/media-tmp")).resolve()
+        temp_root.mkdir(parents=True, exist_ok=True)
+        path = temp_root / f"{uuid4().hex}{suffix}"
+        size = 0
+        try:
+            with path.open("xb") as output:
+                while True:
+                    block = await file.read(1024 * 1024)
+                    if not block:
+                        break
+                    size += len(block)
+                    if size > limit:
+                        raise HTTPException(status_code=413, detail="Media exceeds the configured upload limit.")
+                    output.write(block)
+            if size == 0:
+                raise HTTPException(status_code=422, detail="Uploaded media is empty.")
+            with path.open("rb") as media_file:
+                header = media_file.read(16)
+            valid = True
+            if suffix == ".png": valid = header.startswith(b"\x89PNG\r\n\x1a\n")
+            elif suffix in {".jpg", ".jpeg"}: valid = header.startswith(b"\xff\xd8\xff")
+            elif suffix == ".gif": valid = header.startswith((b"GIF87a", b"GIF89a"))
+            elif suffix == ".webp": valid = len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+            elif suffix == ".bmp": valid = header.startswith(b"BM")
+            elif suffix == ".pdf": valid = header.startswith(b"%PDF-")
+            elif suffix == ".wav": valid = header.startswith(b"RIFF") and header[8:12] == b"WAVE"
+            elif suffix == ".flac": valid = header.startswith(b"fLaC")
+            elif suffix == ".ogg" or suffix == ".opus": valid = header.startswith(b"OggS")
+            elif suffix == ".mp3": valid = header.startswith(b"ID3") or (len(header) >= 2 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0)
+            elif suffix in {".m4a", ".mp4"}: valid = len(header) >= 8 and header[4:8] == b"ftyp"
+            elif suffix == ".webm": valid = header.startswith(bytes.fromhex("1a45dfa3"))
+            if not valid:
+                raise HTTPException(status_code=415, detail="File content does not match its media extension.")
+            return path, size
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+        finally:
+            await file.close()
+
+    def run_media_locked(handler, *args):
+        with model_lock:
+            return handler(*args)
+
+    def get_vision_engine() -> VisionEngine:
+        nonlocal vision_service
+        if vision_service is not None:
+            return vision_service
+        configured = os.getenv("VMT_VISION_MODEL", "").strip()
+        if not configured:
+            raise HTTPException(status_code=503, detail="Vision model is not configured. Set VMT_VISION_MODEL.")
+        client = OllamaClient(base_url=os.getenv("VMT_OLLAMA_URL", "http://127.0.0.1:11434"),
+                              timeout=float(os.getenv("VMT_AGENT_MODEL_TIMEOUT", "180")))
+        try:
+            resolved = ModelRouter(installed=set(client.models())).resolve("vision", configured)
+        except LookupError as exc:
+            raise HTTPException(status_code=503, detail="Configured local vision model is not installed.") from exc
+        vision_service = VisionEngine(client, resolved,
+            max_image_bytes=int(os.getenv("VMT_MAX_IMAGE_BYTES", "20000000")))
+        return vision_service
+
+    def get_speech_engine() -> SpeechEngine:
+        nonlocal speech_service
+        if speech_service is None and os.getenv("VMT_ENABLE_SPEECH", "0").strip() == "1":
+            speech_service = SpeechEngine(
+                FasterWhisperBackend(
+                    model_size=os.getenv("VMT_SPEECH_MODEL_SIZE", "small"),
+                    device=os.getenv("VMT_SPEECH_DEVICE", "cpu"),
+                    compute_type=os.getenv("VMT_SPEECH_COMPUTE_TYPE", "int8"),
+                ),
+                max_audio_bytes=int(os.getenv("VMT_MAX_AUDIO_BYTES", "50000000")),
+            )
+        if speech_service is None:
+            raise HTTPException(status_code=503, detail="Speech-to-text backend is not configured. Set VMT_ENABLE_SPEECH=1 and install requirements-speech.txt.")
+        return speech_service
+
+    def get_ocr_engine() -> OCREngine:
+        nonlocal ocr_service
+        if ocr_service is None:
+            ocr_service = OCREngine(backend=VisionOCRBackend(get_vision_engine()))
+        return ocr_service
+
+    @app.post("/v1/vision")
+    async def vision_analyze(request: Request, file: UploadFile = File(...), question: str = Form("Describe the image."),
+                             _principal: str = Depends(authorize)):
+        if not question.strip() or len(question) > 2000:
+            raise HTTPException(status_code=422, detail="Question must contain 1 to 2000 characters.")
+        path, size = await stage_media(file, IMAGE_EXTENSIONS,
+            int(os.getenv("VMT_MAX_IMAGE_BYTES", "20000000")))
+        try:
+            current = get_vision_engine()
+            result = await run_in_threadpool(run_media_locked, current.describe, path, question)
+            return {"text": result.text, "model": result.model, "filename": path.name,
+                    "size_bytes": size, "request_id": request.state.request_id}
+        except HTTPException:
+            raise
+        except (RuntimeError, ValueError, OllamaError) as exc:
+            raise HTTPException(status_code=502, detail="Vision inference could not complete.") from exc
+        finally:
+            path.unlink(missing_ok=True)
+
+    @app.post("/v1/speech/transcribe")
+    async def speech_transcribe(file: UploadFile = File(...), language: str | None = Form(None),
+                                _principal: str = Depends(authorize)):
+        if language is not None and (len(language) > 20 or not re.fullmatch(r"[A-Za-z-]+", language)):
+            raise HTTPException(status_code=422, detail="Language must be a short language code, for example en.")
+        path, size = await stage_media(file, AUDIO_EXTENSIONS,
+            int(os.getenv("VMT_MAX_AUDIO_BYTES", "50000000")))
+        try:
+            current = get_speech_engine()
+            transcript = await run_in_threadpool(run_media_locked, current.transcribe, path, language)
+            return {"text": transcript.text, "language": transcript.language,
+                    "segments": list(transcript.segments), "source": transcript.source,
+                    "size_bytes": size}
+        except HTTPException:
+            raise
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail="Speech-to-text backend is unavailable.") from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=422, detail="Audio could not be transcribed.") from exc
+        finally:
+            path.unlink(missing_ok=True)
+
+    @app.post("/v1/ocr")
+    async def ocr_extract(file: UploadFile = File(...), _principal: str = Depends(authorize)):
+        path, size = await stage_media(file, OCR_EXTENSIONS,
+            int(os.getenv("VMT_MAX_OCR_BYTES", "50000000")))
+        try:
+            current = get_ocr_engine()
+            result = await run_in_threadpool(run_media_locked, current.extract, path)
+            return {"text": result.text, "pages": result.pages, "backend": result.backend,
+                    "page_results": [{"page": page.page, "text": page.text, "source": page.source}
+                                     for page in result.page_results], "size_bytes": size}
+        except HTTPException:
+            raise
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail="OCR backend or PDF renderer is unavailable.") from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=422, detail="OCR extraction failed.") from exc
+        finally:
+            path.unlink(missing_ok=True)
 
     @app.post("/v1/retrieve")
     def retrieve(payload: RetrieveRequest, principal: str = Depends(authorize)):
