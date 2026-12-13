@@ -143,6 +143,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
     speech_service = speech_engine
     vision_service = vision_engine
     ocr_service = ocr_engine
+    voice_service = voice_engine
     token = api_token if api_token is not None else os.getenv("VMT_API_TOKEN")
     privileged_token = admin_token if admin_token is not None else os.getenv("VMT_API_ADMIN_TOKEN", token)
     answer_model = model or os.getenv("VMT_CHAT_MODEL", "gemma4:12b")
