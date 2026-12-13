@@ -1,8 +1,7 @@
 """Bounded Ollama tool-calling loop with host-controlled capabilities.
 
 The model may request only registered functions. Risky functions can require an
-application-supplied approval callback; the default is deny. This is a tool
-policy boundary, not an operating-system sandbox.
+application-supplied approval callback; the default is deny. This is not an OS sandbox.
 """
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -34,12 +33,14 @@ class AgentResult:
 
 
 class Agent:
-    def __init__(self, *, max_tool_rounds: int = 5, max_result_chars: int = 12000):
+    def __init__(self, *, max_tool_rounds: int = 5, max_result_chars: int = 12000,
+                 max_tool_calls: int = 20):
         if not 1 <= max_tool_rounds <= 20:
             raise ValueError("max_tool_rounds must be between 1 and 20.")
-        if max_result_chars < 100:
-            raise ValueError("max_result_chars must be at least 100.")
+        if max_result_chars < 100 or not 1 <= max_tool_calls <= 100:
+            raise ValueError("Invalid agent execution limits.")
         self.max_tool_rounds, self.max_result_chars = max_tool_rounds, max_result_chars
+        self.max_tool_calls = max_tool_calls
         self._tools: dict[str, ToolSpec] = {}
 
     def register(self, name: str, description: str, handler: Callable[..., Any], *,
@@ -96,16 +97,21 @@ class Agent:
 
     def run(self, client, model: str, prompt: str, *, system: str = "You are a careful assistant.",
             history: list[dict] | None = None,
-            approve: Callable[[ToolSpec, dict], bool] | None = None) -> AgentResult:
-        """Run a non-streaming tool loop. Approval is checked before each call."""
+            approve: Callable[[ToolSpec, dict], bool] | None = None,
+            executor=None, principal: str = "default", request_id: str = "local",
+            permissions: set[str] | None = None) -> AgentResult:
+        """Run a bounded loop; executor, when supplied, owns policy and audit."""
         if not prompt.strip():
             raise ValueError("Prompt must not be empty.")
         messages = [{"role": "system", "content": system}]
         if history:
             messages.extend(dict(m) for m in history[-12:] if m.get("role") in {"user", "assistant"})
         messages.append({"role": "user", "content": prompt})
-        schemas = [tool.ollama_schema() for tool in self._tools.values()]
+        schemas = executor.registry.schemas() if executor else [
+            tool.ollama_schema() for tool in self._tools.values()
+        ]
         audit: list[dict] = []
+        total_calls = 0
         for round_no in range(self.max_tool_rounds + 1):
             response = client.chat(model, messages, tools=schemas if schemas else None)
             assistant = response.get("message") or {}
@@ -116,9 +122,10 @@ class Agent:
                 return AgentResult(content.strip(), round_no, tuple(audit), tuple(messages))
             if round_no >= self.max_tool_rounds:
                 raise RuntimeError("Agent reached its configured tool-call limit.")
-            if len(calls) > 8:
-                raise RuntimeError("Agent response exceeded the per-round tool-call limit.")
+            if len(calls) > 8 or total_calls + len(calls) > self.max_tool_calls:
+                raise RuntimeError("Agent response exceeded the configured tool-call limit.")
             for call in calls:
+                total_calls += 1
                 function = call.get("function") or {}
                 name, raw_args = function.get("name", ""), function.get("arguments", {})
                 if isinstance(raw_args, str):
@@ -129,13 +136,19 @@ class Agent:
                 try:
                     if raw_args is None:
                         raise ValueError("Tool arguments were not valid JSON.")
-                    output = self.call(name, raw_args, approve=approve)
-                    result = json.dumps(output, ensure_ascii=False, default=str)
-                    audit.append({"name": name, "status": "ok"})
+                    if executor:
+                        result = executor.execute(name, raw_args, principal=principal,
+                                                  request_id=request_id, permissions=permissions)
+                    else:
+                        output = self.call(name, raw_args, approve=approve)
+                        result = json.dumps(output, ensure_ascii=False, default=str)
+                    if not executor:
+                        audit.append({"name": name, "status": "ok"})
                 except Exception as exc:
-                    # Do not feed exception text back to the model: it may carry local data.
                     result = json.dumps({"error": "Tool was denied or failed."})
                     audit.append({"name": name or "<missing>", "status": "blocked_or_failed",
                                   "error_type": type(exc).__name__})
+                if not isinstance(result, str):
+                    result = json.dumps(result, ensure_ascii=False, default=str)
                 messages.append({"role": "tool", "tool_name": name, "content": result[:self.max_result_chars]})
         raise RuntimeError("Agent exited without a final response.")
