@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -112,7 +113,7 @@ class MultimodalApiTests(unittest.TestCase):
 
     def test_media_upload_size_is_bounded(self):
         client = TestClient(create_app(api_token="multimodal-secret", vision_engine=FakeVision()))
-        with unittest.mock.patch.dict(os.environ, {"VMT_MAX_IMAGE_BYTES": "8"}):
+        with patch.dict(os.environ, {"VMT_MAX_IMAGE_BYTES": "8"}):
             response = client.post("/v1/vision", headers=self.headers,
                 files={"file": ("large.png", b"\\x89PNG\\r\\n\\x1a\\n" + b"extra", "image/png")})
         self.assertEqual(response.status_code, 413)
