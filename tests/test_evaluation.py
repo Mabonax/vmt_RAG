@@ -57,7 +57,7 @@ class EvaluationTests(unittest.TestCase):
                     "timestamp_start_seconds": 42.0,
                     "tolerance_seconds": 1.5,
                 }],
-            }) + "\\n", encoding="utf-8")
+            }) + "\n", encoding="utf-8")
             case = load_cases(path)[0]
             self.assertEqual(case.relevant_evidence[0]["timestamp_start_seconds"], 42.0)
 
