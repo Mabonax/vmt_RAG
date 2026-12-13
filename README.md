@@ -123,9 +123,17 @@ uv pip install -r requirements-evaluation.txt
 Create `eval/questions.jsonl` with labelled source filenames, then use
 `load_cases` and `evaluate_retrieval` from
 `vmt_intelligence.engines.evaluation` with `RAGEngine.retrieve`. Metrics
-include hit rate, MRR, recall@k and precision@k. They measure source retrieval,
-not answer faithfulness, legal correctness or citation entailment. RAGAS and
-DeepEval require a curated gold dataset and answer-level evaluation pipeline.
+include hit rate, MRR, recall@k and precision@k. For multimodal records,
+label a `relevant_evidence` array with `source`, `timestamp_start_seconds`
+and optional `tolerance_seconds` to measure timestamp-level locator hit rate
+alongside source-level retrieval. `/v1/retrieve`, `/v1/query` citations and
+agent knowledge search expose media type, original filename/hash when present
+in the retrieved chunk, and timestamp start/end seconds when a chunk contains
+a timestamped event. The grounded prompt also labels timestamp ranges so the
+answer model can cite the correct segment with its normal `[Source N]`
+citation. These metrics measure retrieval and locator matching, not answer
+faithfulness, legal correctness or citation entailment. RAGAS and DeepEval
+require a curated gold dataset and answer-level evaluation pipeline.
 
 ## Security and operations
 
