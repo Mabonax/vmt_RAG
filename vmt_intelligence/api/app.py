@@ -285,7 +285,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
     OCR_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
 
     async def stage_media(file: UploadFile, allowed: set[str], limit: int) -> tuple[Path, int]:
-        raw_name = (file.filename or "upload").replace("\\\\", "/").split("/")[-1]
+        raw_name = (file.filename or "upload").replace("\\", "/").split("/")[-1]
         suffix = Path(raw_name).suffix.lower()
         if suffix not in allowed:
             await file.close()
@@ -306,7 +306,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                     output.write(block)
             if size == 0:
                 raise HTTPException(status_code=422, detail="Uploaded media is empty.")
-            header = path.read_bytes()[:16]
+            with path.open("rb") as media_file:\n                header = media_file.read(16)
             valid = True
             if suffix == ".png": valid = header.startswith(b"\\x89PNG\\r\\n\\x1a\\n")
             elif suffix in {".jpg", ".jpeg"}: valid = header.startswith(b"\\xff\\xd8\\xff")
@@ -369,7 +369,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             with model_lock:
                 result = await run_in_threadpool(current.describe, path, question)
             return {"text": result.text, "model": result.model, "filename": path.name,
-                    "size_bytes": size, "request_id": "multimodal"}
+                    "size_bytes": size, "request_id": request.state.request_id}
         except HTTPException:
             raise
         except (RuntimeError, ValueError, OllamaError) as exc:
