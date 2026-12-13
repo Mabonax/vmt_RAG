@@ -33,12 +33,15 @@ class FFmpegAudioExtractor:
             raise ValueError("max_duration_seconds must be positive.")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.unlink(missing_ok=True)
-        probe = subprocess.run(
-            [self.ffprobe, "-v", "error", "-select_streams", "a:0",
-             "-show_entries", "stream=index", "-of", "csv=p=0", str(source)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            check=False, timeout=min(self.timeout_seconds, 30), shell=False,
-        )
+        try:
+            probe = subprocess.run(
+                [self.ffprobe, "-v", "error", "-select_streams", "a:0",
+                 "-show_entries", "stream=index", "-of", "csv=p=0", str(source)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                check=False, timeout=min(self.timeout_seconds, 30), shell=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError("FFprobe exceeded its inspection time limit.") from exc
         if probe.returncode != 0:
             raise ValueError("FFprobe could not inspect the uploaded video.")
         if not probe.stdout.strip():
