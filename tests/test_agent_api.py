@@ -93,7 +93,7 @@ class AgentApiTests(unittest.TestCase):
         allowed = self.client.get("/v1/tools", headers={"Authorization": "Bearer alice-token"})
         self.assertEqual(allowed.status_code, 200)
         self.assertEqual([tool["name"] for tool in allowed.json()["tools"]],
-                         ["search_knowledge_base"])
+                         ["search_knowledge_base", "get_current_time", "calculate", "convert_units"])
 
 
 if __name__ == "__main__":
