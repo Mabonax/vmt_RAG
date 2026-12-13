@@ -134,5 +134,5 @@ class ProviderHardeningTests(unittest.TestCase):
             news = search_news("South Africa", freshness="pd")
         self.assertEqual(news["results"][0]["published_at"], "2 hours ago")
         self.assertTrue(news["retrieved_at"])
-        with self.assertRaises(ValueError):
+        with patch.dict("os.environ", {"BRAVE_SEARCH_API_KEY": "test-key"}), self.assertRaises(ValueError):
             search_news("x", freshness="forever")
