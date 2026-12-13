@@ -1,87 +1,32 @@
-# VMT Intelligence integration roadmap
+# Production readiness roadmap
 
-## What this branch adds
-- Optional FastAPI service for health, capabilities, retrieval, grounded query and index refresh.
-- Labelled retrieval evaluation: hit rate, MRR, recall@k and precision@k.
-- JSONL export suitable for RAGAS/DeepEval evaluation pipelines.
-- Optional cross-encoder reranking, CPU by default to preserve GPU memory for Ollama.
-- Optional Docling parser for PDF and Office documents.
-- Optional LangGraph retrieve -> answer -> verify workflow.
-- Optional read-only MCP tools for knowledge-base search and source listing.
-- Optional faster-whisper adapter, CPU/int8 by default.
-- Optional dependencies are isolated in requirements files so the base RAG install stays lightweight.
+## Implemented in this branch
+- Local RAG with incremental SQLite indexing, hybrid BM25/vector retrieval and citation IDs.
+- Protected FastAPI endpoints with fail-closed bearer authentication.
+- Separate administrative token for document refresh.
+- In-process request rate limiting, request IDs, no-store response headers.
+- Serialized access to the shared SQLite-backed engine.
+- Authenticated readiness check and local model availability validation.
+- Container build and loopback-only Compose exposure with read-only root filesystem.
+- Retrieval metrics, reranking, Docling, LangGraph, MCP and faster-whisper adapters.
+- CI unit tests, including API security tests using simulated model clients.
 
-## Install
-    uv sync
-    uv run python -m unittest discover -s tests -v
+## Still required before production
+1. **Data governance:** remove private documents from public repository history; define retention, deletion, access, and backup policies.
+2. **Identity and tenancy:** integrate real user authentication/authorization and per-tenant document ACLs before multi-user use.
+3. **Network security:** TLS reverse proxy, firewall rules, secrets manager, host-level Ollama network restrictions.
+4. **Durability:** SQLite WAL/backup/restore procedures; test corruption recovery and index rebuilds.
+5. **Observability:** structured operational logs without document content, metrics export, alerting, disk and model health.
+6. **Retrieval quality:** labelled benchmark corpus, reranking integrated into the retrieval pipeline, citation entailment and answer evaluation.
+7. **Multimodal ingestion:** wire Docling and OCR into canonical page-aware indexing; add frame extraction, audio transcripts and source/time provenance.
+8. **Operational validation:** real Ollama model tests on target hardware, load tests, concurrency tests, dependency/security scanning.
+9. **Release management:** pinned and audited dependencies, signed/versioned releases, rollback and migration procedures.
 
-    uv pip install -r requirements-api.txt
-    uv pip install -r requirements-rerank.txt
-    uv pip install -r requirements-docling.txt
-    uv pip install -r requirements-agents.txt
-    uv pip install -r requirements-evaluation.txt
-    uv pip install -r requirements-mcp.txt
-    uv pip install -r requirements-speech.txt
-
-## API
-    $env:VMT_DOCUMENTS = "documents"
-    $env:VMT_INDEX = ".rag_index/index.sqlite3"
-    $env:VMT_CHAT_MODEL = "granite4.2:8b-q3_K_M"
-    $env:VMT_API_TOKEN = "replace-with-a-long-random-secret"
-    uv run uvicorn vmt_intelligence.api.app:app --host 127.0.0.1 --port 8765
-
-Routes:
-- GET /health
-- GET /v1/capabilities
-- POST /v1/retrieve with query and top
-- POST /v1/query with question, top and max_output
-- POST /v1/documents/refresh
-
-The API binds to loopback by default. Set a bearer token before non-loopback exposure.
-Do not expose Ollama directly to untrusted networks.
-
-## Retrieval evaluation
-Create eval/questions.jsonl with one case per line:
-    {"question":"Who was appointed caretaker?","relevant_sources":["The family agreement Ramogodu stand.pdf"]}
-    {"question":"What is the stand number?","relevant_sources":["The family agreement Ramogodu stand.pdf"]}
-
-Use load_cases and evaluate_retrieval from vmt_intelligence.engines.evaluation
-with RAGEngine.retrieve. Metrics are labelled-source retrieval metrics, not
-answer faithfulness, legal correctness or citation entailment.
-
-## Reranking
-CrossEncoderReranker can rerank the top 20 retrieved passages down to 5.
-It is an explicit second stage and does not alter the existing CLI path.
-Keep it on CPU on 6 GB GPUs unless profiling proves adequate headroom.
-
-## Docling
-DoclingParser converts a supported file into Markdown. This adapter is not
-silently substituted into the existing indexer. Review the extracted output
-and preserve page provenance before indexing it.
-
-## LangGraph
-build_research_graph accepts host-provided retrieve, answer and verify callables.
-It does not grant models arbitrary filesystem, shell or network access.
-
-## MCP
-The optional stdio MCP server exposes only two read-only tools:
-search_knowledge_base and list_indexed_sources.
-Run it with:
-    uv run python -m vmt_intelligence.mcp_server
-Configure the MCP client to launch this command from the repository root.
-The server reads the configured local document index and does not expose
-filesystem writes, shell execution or arbitrary network access.
-
-## Speech
-FasterWhisperBackend lazily loads faster-whisper. The default is CPU/int8 to
-avoid competing with local Ollama models for 6 GB of VRAM. Install the optional
-dependency and inject the backend into SpeechEngine.
-
-## Limits and next work
-- Existing vision/OCR/speech/voice/video modules remain adapter-based; install and configure runtime backends explicitly.
-- The API has no user/tenant authorization model. Keep it loopback-only until integrated with an authenticated host.
-- The retrieval evaluator measures source-file hits only.
-- Citation checks validate IDs, not claim entailment.
-- Docling page-level output is not yet wired into the SQLite index.
-- Add local PaddleOCR and OpenCV frame adapters, then integrate multimodal extraction into indexing.
-- Add persistent vector-store abstraction and answer-level RAGAS/DeepEval evaluation with a curated gold dataset.
+## Important limitations
+- The API's bearer tokens are service-level credentials, not user identities or tenant ACLs.
+- The rate limiter is in-process and resets on restart; use a gateway/shared limiter for multi-worker deployments.
+- The API uses a single SQLite index and one worker; it is not a multi-tenant architecture.
+- Reranking is available as an adapter but is not automatically invoked by the existing RAG query path.
+- Docling conversion and OCR backends are not yet part of the canonical index refresh.
+- Retrieval evaluation currently measures labelled source retrieval, not answer correctness.
+- Real-model/GPU acceptance and load tests must be run on the target deployment.
