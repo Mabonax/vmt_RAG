@@ -99,7 +99,7 @@ The script does not call external services or modify indexed documents.
 The following endpoints accept one multipart upload and require the normal bearer-token
 authentication. Uploads are staged in `VMT_MEDIA_TEMP` (default
 `.rag_index/media-tmp`) and removed after processing; they are not automatically
-added to the document knowledge base.
+added to the document knowledge base unless explicitly submitted to the administrative ingestion endpoint.
 
 - `POST /v1/vision`: multipart fields `file` (PNG, JPEG, WEBP, GIF or BMP) and
   optional `question`. Uses the configured local Ollama vision model.
@@ -131,6 +131,36 @@ speaker diarization, audio extraction from video and automatic PDF page renderin
 are not part of this API foundation. The host must supply and validate compatible
 local backends. Faster Whisper may download its selected model on first use; provision model files and network access deliberately for offline deployments.
 
+
+### Managed multimodal knowledge ingestion
+
+- `POST /v1/media/ingest`: administrative bearer-token endpoint that turns
+  an image, audio recording or video into a searchable Markdown evidence record.
+  Multipart fields include `file`, `media_type` (auto/image/audio/video),
+  `classification`, `description`, `owner`, `allowed_principals`,
+  `include_ocr`, `include_audio`, `interval`, `max_frames` and optional
+  speech `language`.
+- Images are described by the configured vision model and passed through the
+  configured OCR engine. Audio is transcribed by the configured SpeechEngine.
+  Video reuses the multimodal video pipeline, producing timestamped visual,
+  OCR and (when enabled) speech evidence.
+- The generated Markdown record includes the original filename, media type,
+  byte size, SHA-256 digest, processing time, transcript segments and/or
+  timestamped timeline. It is written under the managed documents root and
+  registered through the existing DocumentStore queue. The existing worker
+  embeds it using the normal RAG indexer.
+- Document classification and explicit principal read grants are applied
+  before indexing. The normal ACL-filtered retrieval paths continue to enforce
+  access; queued, processing, failed and archived records remain unavailable.
+- Original media uploads are temporary and deleted after processing. The
+  generated Markdown evidence is retained as the managed document; original
+  audio/video/image bytes are not retained by this endpoint.
+- `POST /v1/documents` remains the route for directly uploading supported
+  text, PDF, DOCX, HTML, JSON and XML documents into the same managed queue.
+- Processing is synchronous before queue submission. Indexing remains
+  asynchronous through the existing single-host SQLite worker. This does not
+  add multi-host queueing, diarization, original-media archival or background
+  model-inference jobs.
 
 ### Unified multimodal video analysis
 
