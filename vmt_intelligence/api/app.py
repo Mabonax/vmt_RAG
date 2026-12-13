@@ -87,7 +87,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                rate_limit: int | None = None, background_worker: bool | None = None,
                document_store: DocumentStore | None = None,
                principal_tokens: dict[str, str] | None = None,
-               agent_client=None) -> FastAPI:
+               agent_client=None, tool_audit_path: str | Path | None = None) -> FastAPI:
     """Create an API. Unauthenticated access is opt-in for isolated tests only."""
     documents_root = document_store.documents_root if document_store else Path(os.getenv("VMT_DOCUMENTS", "documents")).resolve()
     archive_root = document_store.archive_root if document_store else Path(os.getenv("VMT_ARCHIVE", "document-archive")).resolve()
@@ -351,7 +351,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             "additionalProperties": False,
         },
     ))
-    tool_audit = ToolAuditLog(os.getenv("VMT_TOOL_AUDIT_DB", ".rag_index/tool_audit.sqlite3"))
+    tool_audit = ToolAuditLog(tool_audit_path or os.getenv("VMT_TOOL_AUDIT_DB", ".rag_index/tool_audit.sqlite3"))
     tool_executor = ToolExecutor(tool_registry, tool_audit)
 
     @app.get("/v1/tools")
