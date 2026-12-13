@@ -115,6 +115,7 @@ uv pip install -r requirements-evaluation.txt
 - MCP exposes read-only document search and source listing.
 - faster-whisper defaults to CPU/int8.
 - Video analysis can optionally combine sampled vision frames, OCR and speech segments. Install FFmpeg/ffprobe on the host, `requirements-video.txt` and `requirements-speech.txt`, then set `VMT_ENABLE_SPEECH=1`; send `include_audio=true` to `POST /v1/video/analyze`.
+- Managed multimodal ingestion: administrative `POST /v1/media/ingest` converts image/audio/video uploads into provenance-bearing Markdown evidence, then queues the generated record in the existing document lifecycle for ACL-controlled RAG indexing. Original media is deleted after processing.
 - OCR rasterization, TTS and video frame decoding require explicitly configured adapters.
 
 ## Retrieval evaluation
