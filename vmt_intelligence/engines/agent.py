@@ -139,6 +139,7 @@ class Agent:
                     if executor:
                         result = executor.execute(name, raw_args, principal=principal,
                                                   request_id=request_id, permissions=permissions)
+                        audit.append({"name": name, "status": "ok"})
                     else:
                         output = self.call(name, raw_args, approve=approve)
                         result = json.dumps(output, ensure_ascii=False, default=str)
