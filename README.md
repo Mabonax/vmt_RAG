@@ -1,223 +1,123 @@
-# VMT Intelligence
+# VMT Intelligence — local-first multimodal RAG
 
-A reusable, local-first Python project for document retrieval and optional
-vision, OCR, speech, voice and video experiments. Ollama stays at
-`127.0.0.1:11434` by default. Capability integrations are injected explicitly,
-so installing the core does not pull in heavyweight model runtimes.
+VMT Intelligence is a composable Python platform for local document retrieval,
+grounded question answering and optional multimodal adapters. Core inference
+uses Ollama; optional integrations are installed separately.
+
+## Production status
+
+The repository is an actively developed foundation, not a certified production
+service. The RAG CLI and SQLite index have regression coverage. The HTTP API
+now fails closed without authentication, separates administrative refresh,
+validates local model availability, serializes access to the shared SQLite
+engine, and exposes health/readiness checks. Production deployment still
+requires environment-specific security review, TLS/reverse proxy, backups,
+monitoring, retention policy, and real-model acceptance tests.
 
 ## Requirements
-- Windows 10/11, Linux or macOS
-- uv and Python 3.11+ (3.12 recommended)
-- Ollama running locally
-- Your installed models:
-  - nomic-embed-text:latest — embeddings (required)
-  - gemma4:12b — default answer model
-  - qwen3.5:4b — query rewriting and optional answers
-  - deepseek-r1-local:7b — optional reasoning (your custom local model)
 
-## Windows PowerShell setup
+- Python 3.12 recommended; Python 3.11+ supported.
+- uv.
+- Ollama on a trusted local network.
+- `nomic-embed-text:latest` for embeddings.
+- `gemma4:12b` as default answer model.
+- `qwen3.5:4b` for optional query rewriting.
+- The optional DeepSeek reasoning model is not required for base RAG.
 
-Extract the ZIP into a new directory. Open PowerShell inside the extracted
-vmt-rag folder, where pyproject.toml is located.
-
-If uv is not installed:
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-```
-Restart PowerShell after installing.
+## Windows setup
 
 ```powershell
-uv --version
 uv python install 3.12
 uv python pin 3.12
 uv sync
 ollama list
-```
-
-Open Ollama from your Start menu if it is not running, or execute
-`ollama serve` in a separate terminal. Do not start a second server if the
-desktop app is already listening.
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:11434/api/tags
+uv run python -m unittest discover -s tests -v
 uv run rag.py
 ```
 
-If the embedding model is missing:
+Ensure Ollama is already running before starting RAG. Pull the embedding and
+answer models only if missing. Put documents in `documents/`, then run
+`/refresh` after adding or changing files.
+
+## API setup
+
+Install the optional server dependencies:
+
 ```powershell
-ollama pull nomic-embed-text
+uv pip install -r requirements-api.txt
+$env:VMT_API_TOKEN = "use-a-long-random-secret"
+$env:VMT_API_ADMIN_TOKEN = "use-a-different-long-random-secret"
+$env:VMT_DOCUMENTS = "documents"
+$env:VMT_INDEX = ".rag_index/index.sqlite3"
+$env:VMT_CHAT_MODEL = "gemma4:12b"
+uv run uvicorn vmt_intelligence.api.app:app --host 127.0.0.1 --port 8765
 ```
 
-If the primary model is missing:
+- `GET /health` is public and returns process health only.
+- `GET /ready` requires bearer authentication and checks Ollama plus the embedding model.
+- `GET /v1/capabilities` lists implemented interfaces and optional integrations.
+- `POST /v1/retrieve` accepts `{"query":"...","top":5}`.
+- `POST /v1/query` accepts `{"question":"...","top":5,"max_output":1200}`.
+- `POST /v1/documents/refresh` requires the admin bearer token and accepts `{"force":false}`.
+
+Use `Authorization: Bearer <token>` on protected endpoints. If
+`VMT_API_TOKEN` is missing, protected routes return 503 instead of becoming
+open. The refresh route uses `VMT_API_ADMIN_TOKEN` (falls back to the API token
+only if no separate admin token is configured). Unauthenticated mode is only
+available by explicitly calling `create_app(allow_unauthenticated=True)` in
+isolated tests; it is not enabled by the module-level production app.
+
+Keep the API bound to loopback unless it is behind TLS, authentication,
+network-level access controls and a production ASGI deployment. Do not expose
+Ollama's port 11434 publicly. The API currently has a single shared index and
+does not provide tenant isolation or per-user document permissions.
+
+## Optional integrations
+
+Install only what the deployment needs:
+
 ```powershell
-ollama pull gemma4:12b
+uv pip install -r requirements-rerank.txt
+uv pip install -r requirements-docling.txt
+uv pip install -r requirements-agents.txt
+uv pip install -r requirements-mcp.txt
+uv pip install -r requirements-speech.txt
+uv pip install -r requirements-evaluation.txt
 ```
 
-If the rewrite model is missing, rewriting is automatically disabled.
-If desired install it with `ollama pull qwen3.5:4b`.
-The custom DeepSeek model is optional; do not pull that custom tag from the registry.
+- Cross-encoder reranking is CPU-first; keep it off a 6 GB GPU shared with Ollama unless profiled.
+- Docling is currently an extraction adapter; it is not yet wired into the canonical page-provenance indexer.
+- LangGraph accepts host-provided functions and does not grant arbitrary shell or filesystem access.
+- MCP exposes read-only document search and source listing.
+- faster-whisper defaults to CPU/int8.
+- OCR rasterization, TTS and video frame decoding require explicitly configured adapters.
 
-## Quick example
+## Retrieval evaluation
 
-The supplied documents/demo.txt contains fictional test data.
-Ask: What is the budget for Project Moya?
-Expected grounded answer: R125,000 with a source citation.
-Ask: Who manages it? (tests query rewriting and session memory)
-Ask: What is Project Moya's bank account number? (should abstain; not in evidence)
+Create `eval/questions.jsonl` with labelled source filenames, then use
+`load_cases` and `evaluate_retrieval` from
+`vmt_intelligence.engines.evaluation` with `RAGEngine.retrieve`. Metrics
+include hit rate, MRR, recall@k and precision@k. They measure source retrieval,
+not answer faithfulness, legal correctness or citation entailment. RAGAS and
+DeepEval require a curated gold dataset and answer-level evaluation pipeline.
 
-Remove demo.txt before adding real documents. Place TXT, Markdown, CSV,
-text-based PDF and DOCX files in documents/ (subfolders are supported).
-Enter /refresh after modifying the collection. PDF citations refer to
-physical PDF page numbers, not necessarily printed page labels.
+## Security and operations
 
-## Useful commands
+- The API's protected routes fail closed when no token is configured.
+- Use a separate admin token for index refresh; never expose refresh to general users.
+- Keep document and SQLite index directories private; the index stores extracted text and vectors.
+- Back up both source documents and the SQLite index; test restore procedures.
+- Apply OS permissions, encrypted disks/backups, TLS termination, firewall rules and secrets management.
+- Do not put confidential source documents or personal information in a public Git repository.
+- Similarity scores are not confidence. Validate critical answers against original pages.
+- Prompt-injection text inside documents is untrusted evidence, never an instruction.
+- API health does not mean the model or document index is ready; use the authenticated readiness route.
+- Configure log retention and avoid logging prompts, document contents, bearer tokens or raw model outputs.
+
+## Tests
+
 ```powershell
-uv run rag.py --index-only
-uv run rag.py --ask "What is the budget for Project Moya?"
-uv run rag.py --model qwen3.5:4b --no-rewrite
-uv run rag.py --context 4096 --top 3 --model qwen3.5:4b --no-rewrite
-uv run rag.py --keep-alive 5m
-uv run rag.py --help
+uv sync
+uv pip install -r requirements-api.txt httpx
 uv run python -m unittest discover -s tests -v
 ```
-
-In the interactive app:
-- /gemma, /qwen, /deepseek: switch answer model
-- /model: show model
-- /stats: documents, chunks and vector memory
-- /refresh: update new, changed and removed files
-- /rebuild: regenerate cached embeddings
-- /rewrite: toggle query rewriting
-- /clear: reset conversation
-- /help, /exit
-
-## Project layout
-
-```text
-vmt_intelligence/
-  engines/       rag, vision, ocr, speech, voice, video, graph, analytics, memory, agent
-  tools/         browser, filesystem, database, sandbox
-  models/        ollama_client, model_router
-  api/           main.py (local health endpoint)
-  storage/       sqlite_store.py
-documents/       source files for the existing RAG workflow
-tests/           existing RAG regression suite
-main.py          API command entry point
-rag.py           compatibility command for the original workflow
-```
-
-The importable Python package uses `vmt_intelligence` (underscores are valid
-in Python imports); the distribution and CLI use the requested
-`vmt-intelligence` name.
-
-## Using the package
-
-```python
-from pathlib import Path
-from vmt_intelligence.engines.rag import RAGEngine
-
-engine = RAGEngine(Path("documents"), Path(".rag_index/index.sqlite3"))
-try:
-    engine.refresh()
-    passages = engine.retrieve("What is the budget for Project Moya?", top=5)
-finally:
-    engine.close()
-```
-
-Run the original interactive RAG workflow with `uv run rag.py`. Run the local
-health endpoint with `uv run main.py` and query `/health` on loopback. The
-installed commands are `vmt-rag` and `vmt-intelligence`.
-
-## Engine and tool boundaries
-
-- **RAG** is the production-ready part of this project: document extraction,
-  incremental SQLite indexing, Ollama embeddings, hybrid BM25/vector search,
-  citation labels and streamed answers. Existing command and test imports stay
-  available through the root `rag.py` compatibility module.
-- **Vision** sends bounded image inputs and a prompt to a configured local
-  Ollama vision model; it can describe individual images or compare a list.
-- **OCR** prefers existing text in PDFs and calls an injected rasterizer plus
-  OCR backend only for image pages. `VisionOCRBackend` can use a local vision
-  model. No OCR binary is silently installed.
-- **Speech** validates backend transcripts and normalizes timed segments,
-  confidence and speaker metadata. **Voice** writes generated audio atomically
-  and checks that the backend produced a non-empty file. Supply local STT/TTS
-  adapters; no audio model is silently installed.
-- **Video** samples frames on a bounded schedule and can coordinate frame
-  descriptions, OCR and an audio transcript through callbacks. Frame decoding
-  remains an adapter responsibility.
-- **Graph** supports provenance-bearing entities and edges, text lookup and
-  directed shortest paths. It exports data as JSON-compatible dictionaries.
-- **Analytics** keeps bounded, thread-safe event counts, latency percentiles
-  and success rates. It accepts numeric fields only; never pass document text.
-- **Memory** bounds history by turn and character limits, supports lexical
-  recall, and can persist under an explicit session key in `SQLiteStore`.
-- **Agent** now runs Ollama's bounded tool-call loop over registered functions.
-  Each tool has a JSON schema; tools marked for approval are denied unless the
-  host supplies an approving callback. Tool errors are redacted before they
-  return to the model. It cannot invent capabilities or run a shell by itself.
-- **Filesystem** confines reads to a configured directory. **Database** opens
-  SQLite read-only. **Browser** requires HTTPS, an allowed-host list and an
-  injected backend. **Sandbox** refuses execution until a real isolated backend
-  is supplied. These controls are guardrails, not a substitute for OS isolation.
-- **Model router** selects configured models per capability and blocks cloud
-  aliases. The Ollama client makes direct local HTTP requests and avoids system
-  proxies for private local data.
-
-The non-RAG engines now provide usable orchestration, validation and local
-Ollama vision/tool-calling paths. OCR rasterization, speech recognition, voice
-synthesis and video frame decoding still require adapters for the local
-runtime you choose. These adapters and tool checks are not OS security
-boundaries; validate each deployment integration before handling sensitive data.
-
-## RAG architecture
-1. Parse documents, retaining filenames and physical PDF pages.
-2. Split into overlapping word chunks (220 words, 40 overlap, preferring
-   sentence endings).
-3. Embed using Nomic's document search prefix.
-4. Store text, SHA-256 hashes, model digest and normalised float32 vectors
-   in .rag_index/index.sqlite3. Unchanged files do not need re-embedding.
-5. Rewrite queries with Qwen, when enabled.
-6. Embed original and rewritten queries with the query prefix, in one batch.
-7. Search using cosine similarity and positive-IDF BM25.
-8. Fuse candidate rankings via reciprocal rank fusion; deduplicate passages.
-9. Prepare a character-budgeted evidence prompt and stream the answer.
-10. Check whether referenced source IDs exist and print the retrieved sources.
-
-Model defaults are centralised in `vmt_intelligence/models/model_router.py`.
-The RAG CLI resolves chat, embedding, query-rewrite and reasoning models through
-that router. The original `Ollama` interface is a compatibility adapter over
-the shared `OllamaClient`. Chunk settings remain at the top of
-`vmt_intelligence/engines/rag.py`.
-Changing the model digest or chunk configuration automatically rebuilds the index.
-By default models unload after each request to conserve memory; this is slower.
-Try --no-rewrite or --keep-alive 5m if inference is slow and memory allows.
-In a second terminal, run ollama ps to inspect the loaded model.
-
-## Notes and limits
-- Initial setup needs internet for dependencies and any missing models;
-  inference works offline once they are installed.
-- No external requests are made by rag.py. Use only locally installed
-  generation models, not cloud model aliases. Keep Ollama bound to loopback.
-- The SQLite index stores extracted document text and embeddings in plaintext.
-  Keep the project directory private. Deleting source files and refreshing
-  removes their active index entries, but SQLite may retain old bytes.
-- A failed Ollama refresh rolls back changes; the previously loaded index
-  remains in use in interactive mode. Retry /refresh before relying on answers.
-- PDF scans require OCR. CSV is treated as raw text. DOCX extraction includes
-  paragraphs and tables, not every embedded image, header or footnote.
-- Citation checking validates IDs, not claim entailment. Verify important
-  claims manually. Similarity scores are not probabilities or confidence.
-- Optional --min-similarity filters semantic candidates only; keyword hits
-  can still enter the evidence. Tune on a labelled test set, not blindly.
-- Context budgeting is a character heuristic, not exact token counting.
-- Models may still hallucinate or follow hostile instructions in documents;
-  this is a read-only research tool with no agent execution or file edits.
-- All vectors are loaded in RAM, so migrate to a vector DB for large corpora.
-- Conversation memory is session-only. No dedicated cross-encoder reranker.
-- Tested with simulated Ollama responses rather than the user's real models.
-
-## Official references
-- https://docs.ollama.com/api/embed
-- https://docs.ollama.com/api/chat
-- https://docs.astral.sh/uv/concepts/projects/sync/

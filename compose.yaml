@@ -1,0 +1,31 @@
+services:
+  vmt-intelligence:
+    build: .
+    image: vmt-intelligence:local
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      VMT_OLLAMA_URL: "http://host.docker.internal:11434"
+      VMT_API_TOKEN: ${VMT_API_TOKEN:?Set VMT_API_TOKEN in the deployment environment}
+      VMT_API_ADMIN_TOKEN: ${VMT_API_ADMIN_TOKEN:?Set VMT_API_ADMIN_TOKEN in the deployment environment}
+      VMT_CHAT_MODEL: ${VMT_CHAT_MODEL:-gemma4:12b}
+      VMT_DOCUMENTS: /data/documents
+      VMT_INDEX: /data/index/index.sqlite3
+      VMT_API_DOCS: "0"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./documents:/data/documents:ro
+      - vmt-index:/data/index
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  vmt-index:

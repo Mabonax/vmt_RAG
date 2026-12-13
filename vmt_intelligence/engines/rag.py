@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -35,8 +36,10 @@ MAX_HISTORY = 4
 class Ollama(OllamaClient):
     """Backward-compatible RAG adapter over the shared Ollama client."""
 
-    def __init__(self, context=8192, keep_alive="0", embedding_model=EMBED_MODEL):
-        super().__init__(timeout=600)
+    def __init__(self, context=8192, keep_alive="0", embedding_model=EMBED_MODEL,
+                 base_url=None):
+        super().__init__(base_url=base_url or os.getenv("VMT_OLLAMA_URL", "http://127.0.0.1:11434"),
+                         timeout=600)
         self.context = context
         self.keep_alive = keep_alive
         self.embedding_model = embedding_model

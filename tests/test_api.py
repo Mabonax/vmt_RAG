@@ -1,0 +1,97 @@
+import unittest
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+
+from vmt_intelligence.api.app import create_app
+from vmt_intelligence.engines.rag import Chunk
+
+
+class FakeClient:
+    context = 8192
+    embedding_model = "nomic-embed-text:latest"
+
+    def models(self):
+        return {"gemma4:12b": "digest", "nomic-embed-text:latest": "embed"}
+
+    def chat(self, model, system, prompt, stream=False, max_output=1200):
+        return "The project budget is R125,000 [Source 1]."
+
+
+class FakeEngine:
+    def __init__(self):
+        self.client = FakeClient()
+        self.search = SimpleNamespace(chunks=[Chunk("demo.txt", None, 1, "Project budget R125,000.")])
+
+    def retrieve(self, query, top=5):
+        return [(self.search.chunks[0], 0.8)]
+
+    def refresh(self, force=False):
+        return {"updated": 0, "unchanged": 1, "removed": 0, "failed": 0}
+
+    def load(self):
+        return self.search.chunks
+
+    def close(self):
+        pass
+
+
+class ApiSecurityTests(unittest.TestCase):
+    def test_health_is_public_and_has_request_id(self):
+        client = TestClient(create_app(engine=FakeEngine(), api_token="secret"))
+        response = client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.headers.get("x-request-id"))
+        self.assertEqual(response.headers.get("cache-control"), "no-store")
+
+    def test_protected_route_rejects_missing_or_bad_token(self):
+        client = TestClient(create_app(engine=FakeEngine(), api_token="secret"))
+        self.assertEqual(client.get("/v1/capabilities").status_code, 401)
+        self.assertEqual(client.get("/v1/capabilities", headers={"Authorization":"Bearer wrong"}).status_code, 401)
+        self.assertEqual(client.get("/v1/capabilities", headers={"Authorization":"Bearer secret"}).status_code, 200)
+
+    def test_missing_server_token_fails_closed(self):
+        client = TestClient(create_app(engine=FakeEngine(), api_token=None))
+        response = client.get("/v1/capabilities")
+        self.assertEqual(response.status_code, 503)
+
+    def test_query_returns_source_and_valid_citation(self):
+        client = TestClient(create_app(engine=FakeEngine(), api_token="secret"))
+        response = client.post("/v1/query", headers={"Authorization":"Bearer secret"},
+                               json={"question":"What is the budget?"})
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertIn("[Source 1]", body["answer"])
+        self.assertTrue(body["citation_ids_valid"])
+        self.assertEqual(body["sources"][0]["source"], "demo.txt")
+
+    def test_query_rejects_uninstalled_model(self):
+        client = TestClient(create_app(engine=FakeEngine(), api_token="secret", model="missing:latest"))
+        response = client.post("/v1/query", headers={"Authorization":"Bearer secret"},
+                               json={"question":"What is the budget?"})
+        self.assertEqual(response.status_code, 503)
+
+    def test_refresh_requires_admin_token(self):
+        client = TestClient(create_app(engine=FakeEngine(), api_token="user-token", admin_token="admin-token"))
+        response = client.post("/v1/documents/refresh",
+                               headers={"Authorization":"Bearer user-token"}, json={})
+        self.assertEqual(response.status_code, 401)
+        response = client.post("/v1/documents/refresh",
+                               headers={"Authorization":"Bearer admin-token"}, json={})
+        self.assertEqual(response.status_code, 200)
+
+    def test_rate_limit_protects_expensive_routes(self):
+        client = TestClient(create_app(engine=FakeEngine(), api_token="secret", rate_limit=1))
+        headers = {"Authorization":"Bearer secret"}
+        self.assertEqual(client.get("/v1/capabilities", headers=headers).status_code, 200)
+        self.assertEqual(client.get("/v1/capabilities", headers=headers).status_code, 429)
+
+    def test_ready_checks_embedding_model(self):
+        client = TestClient(create_app(engine=FakeEngine(), api_token="secret"))
+        response = client.get("/ready", headers={"Authorization":"Bearer secret"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "ready")
+
+
+if __name__ == "__main__":
+    unittest.main()

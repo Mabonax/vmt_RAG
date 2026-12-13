@@ -2,3 +2,8 @@
 .rag_index/
 __pycache__/
 *.pyc
+.env
+.env.*
+!.env.example
+documents/**
+!documents/demo.txt
