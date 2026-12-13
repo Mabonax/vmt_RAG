@@ -133,7 +133,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
     configured_principals = principal_tokens
     if configured_principals is None:
         try:
-            configured_principals = json.loads(os.getenv("VMT_API_PRINCIPALS", "{}"))
+            configured_principals = json.loads(os.getenv("VMT_API_PRINCIPALS") or "{}")
         except json.JSONDecodeError as exc:
             raise ValueError("VMT_API_PRINCIPALS must be a JSON object mapping bearer tokens to principal IDs.") from exc
     if not isinstance(configured_principals, dict) or any(
