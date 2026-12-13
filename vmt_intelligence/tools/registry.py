@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextvars import copy_context
 from dataclasses import dataclass
 import json
 import sqlite3
@@ -155,7 +156,7 @@ class ToolExecutor:
             if not self._slots.acquire(blocking=False):
                 raise RuntimeError("Tool execution capacity is full.")
             try:
-                future = self._pool.submit(spec.handler, **arguments)
+                context = copy_context()\n                future = self._pool.submit(context.run, spec.handler, **arguments)
             except Exception:
                 self._slots.release()
                 raise
