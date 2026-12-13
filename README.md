@@ -114,6 +114,7 @@ uv pip install -r requirements-evaluation.txt
 - LangGraph accepts host-provided functions and does not grant arbitrary shell or filesystem access.
 - MCP exposes read-only document search and source listing.
 - faster-whisper defaults to CPU/int8.
+- Video analysis can optionally combine sampled vision frames, OCR and speech segments. Install FFmpeg/ffprobe on the host, `requirements-video.txt` and `requirements-speech.txt`, then set `VMT_ENABLE_SPEECH=1`; send `include_audio=true` to `POST /v1/video/analyze`.
 - OCR rasterization, TTS and video frame decoding require explicitly configured adapters.
 
 ## Retrieval evaluation
