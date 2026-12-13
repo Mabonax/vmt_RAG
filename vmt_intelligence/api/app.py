@@ -335,9 +335,9 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         finally:
             await file.close()
 
-    def run_media_locked(handler, *args):
+    def run_media_locked(handler, *args, **kwargs):
         with model_lock:
-            return handler(*args)
+            return handler(*args, **kwargs)
 
     def get_vision_engine() -> VisionEngine:
         nonlocal vision_service
