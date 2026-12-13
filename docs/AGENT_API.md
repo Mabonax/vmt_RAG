@@ -129,4 +129,4 @@ removes temporary files on success or failure. These are synchronous inference
 operations exposed through HTTP; asynchronous job queues, progress reporting,
 speaker diarization, audio extraction from video and automatic PDF page rendering
 are not part of this API foundation. The host must supply and validate compatible
-local backends.
+local backends. Faster Whisper may download its selected model on first use; provision model files and network access deliberately for offline deployments.
