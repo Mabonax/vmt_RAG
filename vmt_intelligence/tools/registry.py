@@ -148,7 +148,7 @@ class ToolExecutor:
         try:
             if spec is None:
                 raise PermissionError("Tool is not registered.")
-            if spec.risk != "read" and not approved:
+            if spec.risk in {"write", "execution"} and not approved:
                 raise PermissionError("Tool requires an explicit host approval.")
             if spec.permissions and not set(spec.permissions).issubset(permissions or set()):
                 raise PermissionError("Principal is not permitted to use this tool.")

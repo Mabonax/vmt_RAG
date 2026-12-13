@@ -42,7 +42,7 @@ supporting evidence for consequential decisions.
 - `VMT_AGENT_MODEL_TIMEOUT`: model request timeout in seconds (default 180).
 - `VMT_AGENT_KEEP_ALIVE`: Ollama model retention between tool rounds (default `5m`).
 - `VMT_AGENT_CONTEXT` and `VMT_AGENT_MAX_OUTPUT`: context and output-token budgets (defaults 8192 and 1200).
-- `VMT_TOOL_AUDIT_DB`: SQLite audit database path (default
+- `VMT_ENABLE_EXTERNAL_TOOLS=1`: enables read-only weather and live-data providers.\n- `BRAVE_SEARCH_API_KEY`: when set alongside external tools, enables Brave web search.\n- `VMT_TOOL_AUDIT_DB`: SQLite audit database path (default
   `.rag_index/tool_audit.sqlite3`).
 
 Tool audit rows contain request ID, authenticated principal, tool name, status,
@@ -72,3 +72,23 @@ The agent API tests use a deterministic fake model and a real temporary document
 store. They verify bearer authentication, tool discovery, ACL isolation and audit
 metadata without requiring a live Ollama server. Live model/GPU acceptance remains
 a separate deployment check.
+
+## Built-in utility and provider tools
+
+Always available locally:
+- `get_current_time`: IANA timezone-aware clock (default `Africa/Johannesburg`).
+- `calculate`: restricted arithmetic AST evaluator; never uses Python `eval`.
+- `convert_units`: bounded conversion for common length, mass, speed, volume and temperature units.
+
+Opt-in external providers (`VMT_ENABLE_EXTERNAL_TOOLS=1`):
+- `get_weather` and `get_weather_forecast`: Open-Meteo geocoding and forecast APIs.
+- `web_search`: Brave Search API, enabled only when `BRAVE_SEARCH_API_KEY` is present.
+- External tools require the host to grant the `network:read` capability. They are read-only; no arbitrary URL fetch or network destination is model-controlled.
+
+## Live Ollama acceptance
+
+Run `python scripts/accept_ollama_tool_calling.py` on the machine hosting Ollama.
+Set `VMT_CHAT_MODEL` and `VMT_OLLAMA_URL` as required. This makes a real local
+inference request and verifies that the selected model emits a native tool call,
+the host executes the registered probe, and the model returns a final response.
+The script does not call external services or modify indexed documents.

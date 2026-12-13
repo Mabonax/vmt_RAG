@@ -87,13 +87,19 @@ class AgentApiTests(unittest.TestCase):
                            if message.get("role") == "tool")
         self.assertEqual(tool_result, "[]")
 
+    def test_external_tools_are_disabled_by_default(self):
+        response = self.client.get("/v1/tools", headers={"Authorization": "Bearer alice-token"})
+        names = {tool["name"] for tool in response.json()["tools"]}
+        self.assertNotIn("get_weather", names)
+        self.assertNotIn("web_search", names)
+
     def test_tool_catalogue_is_authenticated_and_host_defined(self):
         denied = self.client.get("/v1/tools")
         self.assertEqual(denied.status_code, 401)
         allowed = self.client.get("/v1/tools", headers={"Authorization": "Bearer alice-token"})
         self.assertEqual(allowed.status_code, 200)
         self.assertEqual([tool["name"] for tool in allowed.json()["tools"]],
-                         ["search_knowledge_base"])
+                         ["search_knowledge_base", "get_current_time", "calculate", "convert_units"])
 
 
 if __name__ == "__main__":
