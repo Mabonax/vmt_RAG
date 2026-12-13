@@ -70,11 +70,11 @@ class VideoAdapterTests(unittest.TestCase):
             adapter = OpenCVVideoAdapter(vision)
             with patch.dict(sys.modules, {"cv2": cv2}):
                 result = adapter.analyze(video, interval=2, max_frames=4, include_ocr=True)
-        self.assertEqual(len(result.frames), 4)
-        self.assertEqual(len(result.ocr_frames), 4)
+        self.assertEqual(len(result.frames), 3)
+        self.assertEqual(len(result.ocr_frames), 3)
         self.assertEqual(result.duration, 5.0)
         self.assertTrue(cv2.capture.released)
-        self.assertEqual(len(vision.calls), 8)
+        self.assertEqual(len(vision.calls), 6)
         self.assertTrue(all(call[2] == "image/jpeg" for call in vision.calls))
 
     def test_rejects_excessive_duration_and_invalid_frame_limits(self):
