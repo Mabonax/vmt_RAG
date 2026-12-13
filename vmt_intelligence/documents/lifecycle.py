@@ -32,7 +32,6 @@ class DocumentStore:
         self.database.parent.mkdir(parents=True, exist_ok=True)
         self.documents_root.mkdir(parents=True, exist_ok=True)
         self.archive_root.mkdir(parents=True, exist_ok=True)
-        self._init_lock = Lock()
         with self._connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS documents (
