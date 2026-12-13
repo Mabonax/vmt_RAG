@@ -50,10 +50,12 @@ $env:VMT_API_ADMIN_TOKEN = "use-a-different-long-random-secret"
 $env:VMT_DOCUMENTS = "documents"
 $env:VMT_INDEX = ".rag_index/index.sqlite3"
 $env:VMT_CHAT_MODEL = "gemma4:12b"
+$env:VMT_API_DOCS = "1" # Optional: enable interactive API docs for local development only
 uv run uvicorn vmt_intelligence.api.app:app --host 127.0.0.1 --port 8765
 ```
 
 - `GET /health` is public and returns process health only.
+- Interactive OpenAPI docs are disabled by default; set `VMT_API_DOCS=1` only in a trusted development environment.
 - `GET /ready` requires bearer authentication and checks Ollama plus the embedding model.
 - `GET /v1/capabilities` lists implemented interfaces and optional integrations.
 - `POST /v1/retrieve` accepts `{"query":"...","top":5}`.

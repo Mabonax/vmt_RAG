@@ -64,7 +64,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
     app = FastAPI(
         title="VMT Intelligence API", version="0.2.0",
         description="Local document retrieval and evidence-grounded question answering.",
-        docs_url="/docs" if os.getenv("VMT_API_DOCS", "1") == "1" else None,
+        docs_url="/docs" if os.getenv("VMT_API_DOCS", "0") == "1" else None,
         redoc_url=None,
     )
     service = engine
@@ -83,8 +83,9 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             return
         if not expected:
             raise HTTPException(status_code=503, detail=f"{label} is not configured on this server.")
-        candidate = supplied.removeprefix("Bearer ").strip() if supplied else ""
-        if not hmac.compare_digest(candidate, expected):
+        scheme, separator, credentials = (supplied or "").partition(" ")
+        candidate = credentials.strip() if separator and scheme.casefold() == "bearer" else ""
+        if not candidate or " " in candidate or not hmac.compare_digest(candidate, expected):
             raise HTTPException(status_code=401, detail="Valid bearer token required.")
 
     def consume_rate_limit(request: Request) -> None:
@@ -158,9 +159,18 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                 embedding_model = getattr(current.client, "embedding_model", "nomic-embed-text:latest")
                 if embedding_model not in models:
                     raise HTTPException(status_code=503, detail="Required embedding model is not installed.")
+                try:
+                    resolved_answer_model = ModelRouter(installed=set(models)).resolve("chat", answer_model)
+                except LookupError:
+                    raise HTTPException(status_code=503, detail="Configured answer model is not installed.")
                 if current.search is None:
                     current.load()
-                return {"status": "ready", "indexed_passages": len(current.search.chunks)}
+                return {
+                    "status": "ready",
+                    "indexed_passages": len(current.search.chunks),
+                    "embedding_model": embedding_model,
+                    "answer_model": resolved_answer_model,
+                }
         except OllamaError:
             raise HTTPException(status_code=503, detail="Local model service is unavailable.")
 

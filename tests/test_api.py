@@ -48,7 +48,9 @@ class ApiSecurityTests(unittest.TestCase):
         client = TestClient(create_app(engine=FakeEngine(), api_token="secret"))
         self.assertEqual(client.get("/v1/capabilities").status_code, 401)
         self.assertEqual(client.get("/v1/capabilities", headers={"Authorization":"Bearer wrong"}).status_code, 401)
-        self.assertEqual(client.get("/v1/capabilities", headers={"Authorization":"Bearer secret"}).status_code, 200)
+        self.assertEqual(client.get("/v1/capabilities", headers={"Authorization":"secret"}).status_code, 401)
+        self.assertEqual(client.get("/v1/capabilities", headers={"Authorization":"Basic secret"}).status_code, 401)
+        self.assertEqual(client.get("/v1/capabilities", headers={"Authorization":"bearer secret"}).status_code, 200)
 
     def test_missing_server_token_fails_closed(self):
         client = TestClient(create_app(engine=FakeEngine(), api_token=None))
@@ -86,11 +88,19 @@ class ApiSecurityTests(unittest.TestCase):
         self.assertEqual(client.get("/v1/capabilities", headers=headers).status_code, 200)
         self.assertEqual(client.get("/v1/capabilities", headers=headers).status_code, 429)
 
-    def test_ready_checks_embedding_model(self):
+    def test_ready_checks_embedding_and_answer_models(self):
         client = TestClient(create_app(engine=FakeEngine(), api_token="secret"))
         response = client.get("/ready", headers={"Authorization":"Bearer secret"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "ready")
+        self.assertEqual(response.json()["answer_model"], "gemma4:12b")
+
+    def test_ready_fails_when_answer_model_is_missing(self):
+        engine = FakeEngine()
+        engine.client.models = lambda: {"nomic-embed-text:latest": "embed"}
+        client = TestClient(create_app(engine=engine, api_token="secret"))
+        response = client.get("/ready", headers={"Authorization":"Bearer secret"})
+        self.assertEqual(response.status_code, 503)
 
 
 if __name__ == "__main__":
