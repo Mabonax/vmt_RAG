@@ -91,6 +91,10 @@ class MultimodalIngestionApiTests(unittest.TestCase):
         self.assertIn("Original SHA-256", evidence)
         self.assertFalse(any(self.media_temp.glob("*")))
         self.assertEqual(len(self.store.list_jobs()), 1)
+        job = self.store.claim_job()
+        self.store.complete_job(job["id"], document["id"])
+        self.assertEqual(self.store.accessible_sources("alice"), {document["relative_path"]})
+        self.assertEqual(self.store.accessible_sources("bob"), set())
 
     def test_image_ingestion_preserves_caption_and_ocr_evidence(self):
         png = bytes.fromhex("89504e470d0a1a0a") + b"image-content"
