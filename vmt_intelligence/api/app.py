@@ -374,7 +374,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         return ocr_service
 
     @app.post("/v1/vision")
-    async def vision_analyze(file: UploadFile = File(...), question: str = Form("Describe the image."),
+    async def vision_analyze(request: Request, file: UploadFile = File(...), question: str = Form("Describe the image."),
                              _principal: str = Depends(authorize)):
         if not question.strip() or len(question) > 2000:
             raise HTTPException(status_code=422, detail="Question must contain 1 to 2000 characters.")
@@ -382,8 +382,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             int(os.getenv("VMT_MAX_IMAGE_BYTES", "20000000")))
         try:
             current = get_vision_engine()
-            with model_lock:
-                result = await run_in_threadpool(current.describe, path, question)
+            result = await run_in_threadpool(run_media_locked, current.describe, path, question)
             return {"text": result.text, "model": result.model, "filename": path.name,
                     "size_bytes": size, "request_id": request.state.request_id}
         except HTTPException:
@@ -402,8 +401,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             int(os.getenv("VMT_MAX_AUDIO_BYTES", "50000000")))
         try:
             current = get_speech_engine()
-            with model_lock:
-                transcript = await run_in_threadpool(current.transcribe, path, language)
+            transcript = await run_in_threadpool(run_media_locked, current.transcribe, path, language)
             return {"text": transcript.text, "language": transcript.language,
                     "segments": list(transcript.segments), "source": transcript.source,
                     "size_bytes": size}
@@ -422,8 +420,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             int(os.getenv("VMT_MAX_OCR_BYTES", "50000000")))
         try:
             current = get_ocr_engine()
-            with model_lock:
-                result = await run_in_threadpool(current.extract, path)
+            result = await run_in_threadpool(run_media_locked, current.extract, path)
             return {"text": result.text, "pages": result.pages, "backend": result.backend,
                     "page_results": [{"page": page.page, "text": page.text, "source": page.source}
                                      for page in result.page_results], "size_bytes": size}
