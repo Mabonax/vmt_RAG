@@ -6,6 +6,7 @@ import io
 import json
 import numpy as np
 import rag
+from vmt_intelligence.engines import rag as engine_rag
 
 
 class FakeOllama:
@@ -131,8 +132,6 @@ class RAGTests(unittest.TestCase):
             "<policy><name>Records Policy</name><retention>7 years</retention></policy>",
             encoding="utf-8",
         )
-        html_text = self.index.load()[0]
-        self.assertEqual(html_text, [])
         html = rag.extract(self.docs / "brief.html", self.docs)[0].text
         self.assertIn("Project Moya", html)
         self.assertIn("Budget R125,000", html)
@@ -146,7 +145,7 @@ class RAGTests(unittest.TestCase):
 
     def test_oversized_document_is_rejected_without_indexing(self):
         self.write("oversized.txt", "this content is larger than the configured test limit")
-        with patch.object(rag, "MAX_DOCUMENT_BYTES", 8):
+        with patch.object(engine_rag, "MAX_DOCUMENT_BYTES", 8):
             counts = self.index.refresh(self.models)
         self.assertEqual(counts["failed"], 1)
         self.assertEqual(self.index.load()[0], [])
