@@ -67,7 +67,7 @@ def build_server(
     from vmt_intelligence.documents.lifecycle import DocumentStore
     from vmt_intelligence.engines.rag import RAGEngine
 
-    principal = (stdio_principal or os.getenv("VMT_MCP_STDIO_PRINCIPAL", "default")).strip()
+    principal = (stdio_principal or os.getenv("VMT_MCP_STDIO_PRINCIPAL", "mcp-local-unassigned")).strip()
     if not principal:
         raise ValueError("The STDIO principal must not be blank.")
 
