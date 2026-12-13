@@ -42,7 +42,7 @@ Each line is one reviewed answer:
 ## Running it
 
 ```python
-from vmt_intelligence.engines.evaluation import load_answer_cases, evaluate_answers
+from vmt_intelligence.engines.answer_evaluation import load_answer_cases, evaluate_answers
 
 cases = load_answer_cases("eval/answers.jsonl")
 report = evaluate_answers(cases)
