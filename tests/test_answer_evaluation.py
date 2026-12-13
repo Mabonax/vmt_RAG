@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from vmt_intelligence.engines.evaluation import (
+from vmt_intelligence.engines.answer_evaluation import (
     AnswerCase, AnswerClaim, evaluate_answers, extract_citation_ids, load_answer_cases,
 )
 
