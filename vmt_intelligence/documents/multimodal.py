@@ -16,7 +16,7 @@ def _stamp(value: Any) -> str:
 
 
 def _safe_filename(value: str) -> str:
-    return "".join(" " if char in "\\r\\n\\t" else char
+    return "".join(" " if char.isspace() else char
                    for char in value if char.isprintable()).strip()[:240]
 
 
