@@ -309,8 +309,8 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             with path.open("rb") as media_file:
                 header = media_file.read(16)
             valid = True
-            if suffix == ".png": valid = header.startswith(b"\\x89PNG\\r\\n\\x1a\\n")
-            elif suffix in {".jpg", ".jpeg"}: valid = header.startswith(b"\\xff\\xd8\\xff")
+            if suffix == ".png": valid = header.startswith(b"\x89PNG\r\n\x1a\n")
+            elif suffix in {".jpg", ".jpeg"}: valid = header.startswith(b"\xff\xd8\xff")
             elif suffix == ".gif": valid = header.startswith((b"GIF87a", b"GIF89a"))
             elif suffix == ".webp": valid = len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP"
             elif suffix == ".bmp": valid = header.startswith(b"BM")
