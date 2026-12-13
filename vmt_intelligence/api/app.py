@@ -37,6 +37,7 @@ from vmt_intelligence.models.ollama_client import OllamaError
 from vmt_intelligence.documents.lifecycle import DocumentStore, DocumentWorker
 from vmt_intelligence.documents.multimodal import render_media_evidence
 from vmt_intelligence.engines.rag import MAX_DOCUMENT_BYTES, SUPPORTED
+from vmt_intelligence.engines.evidence import evidence_locator
 from vmt_intelligence.engines.speech import SpeechEngine
 from vmt_intelligence.engines.adapters.faster_whisper import FasterWhisperBackend
 from vmt_intelligence.engines.vision import VisionEngine
@@ -726,7 +727,8 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                                     allowed_sources=allowed_sources)
         return {"query": payload.query, "results": [
             {"source": chunk.source, "page": chunk.page, "chunk": chunk.number,
-             "score": float(score), "text": chunk.text}
+             "score": float(score), "text": chunk.text,
+             **evidence_locator(chunk.source, chunk.text)}
             for chunk, score in rows
         ]}
 
@@ -763,7 +765,8 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             "answer": answer, "model": resolved_model, "abstained": False,
             "sources": [
                 {"id": i, "source": chunk.source, "page": chunk.page,
-                 "chunk": chunk.number, "score": float(score), "cited": i in cited}
+                 "chunk": chunk.number, "score": float(score), "cited": i in cited,
+                 **evidence_locator(chunk.source, chunk.text)}
                 for i, (chunk, score) in enumerate(sources, 1)
             ],
             "citation_ids_valid": cited.issubset(set(range(1, len(sources) + 1))),
@@ -781,7 +784,8 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             rows = current.retrieve(query, top=top, allowed_sources=allowed_sources)
         return [
             {"source": chunk.source, "page": chunk.page, "chunk": chunk.number,
-             "score": float(score), "text": chunk.text}
+             "score": float(score), "text": chunk.text,
+             **evidence_locator(chunk.source, chunk.text)}
             for chunk, score in rows
         ]
 
