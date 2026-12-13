@@ -361,9 +361,11 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                     digest.update(block)
                     output.write(block)
             try:
-                updated = store.add_version(document_id, temporary,
+                updated = store.add_version(
+                    document_id, temporary,
                     content_type=(file.content_type or "application/octet-stream")[:255],
-                    size_bytes=size, sha256=digest.hexdigest())
+                    size_bytes=size, sha256=digest.hexdigest(),
+                )
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc))
             if updated is None:

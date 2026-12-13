@@ -151,7 +151,7 @@ class ApiSecurityTests(unittest.TestCase):
             self.assertEqual(archived.status_code, 200)
             self.assertEqual(archived.json()["status"], "archived")
             self.assertFalse((root / "documents" / uploaded["relative_path"]).exists())
-            self.assertTrue((root / "archive" / uploaded["id"] / "policy.txt").exists())
+            self.assertTrue((root / "archive" / uploaded["id"] / "versions" / "v1" / "policy.txt").exists())
 
 
     def test_document_version_endpoint_preserves_history(self):
