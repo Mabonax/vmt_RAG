@@ -39,8 +39,14 @@ def evidence_locator(source: str, text: str) -> dict:
         result["original_sha256"] = digest.group(1).lower()
     stamps = _TIMESTAMP.findall(text)
     if stamps:
-        start, end = stamps[0]
-        result["timestamp_start_seconds"] = _seconds(start)
-        if end:
-            result["timestamp_end_seconds"] = _seconds(end)
+        ranges = []
+        for start, end in stamps:
+            item = {"start_seconds": _seconds(start)}
+            if end:
+                item["end_seconds"] = _seconds(end)
+            ranges.append(item)
+        result["timestamp_ranges_seconds"] = ranges
+        result["timestamp_start_seconds"] = ranges[0]["start_seconds"]
+        if "end_seconds" in ranges[0]:
+            result["timestamp_end_seconds"] = ranges[0]["end_seconds"]
     return result
