@@ -132,8 +132,15 @@ in the retrieved chunk, and timestamp start/end seconds when a chunk contains
 a timestamped event. The grounded prompt also labels timestamp ranges so the
 answer model can cite the correct segment with its normal `[Source N]`
 citation. These metrics measure retrieval and locator matching, not answer
-faithfulness, legal correctness or citation entailment. RAGAS and DeepEval
-require a curated gold dataset and answer-level evaluation pipeline.
+faithfulness, legal correctness or citation entailment. Answer-level
+citation and reviewer-labelled claim metrics are available through
+`load_answer_cases` and `evaluate_answers`. An optional Ollama semantic
+judge and calibration report are documented in
+`docs/SEMANTIC_ANSWER_EVALUATION.md`. The synthetic
+`eval/answer_quality_smoke.jsonl` file is only a smoke fixture, not a
+representative validation benchmark. Use a separately reviewed, held-out
+dataset before relying on judge scores. RAGAS and DeepEval remain optional
+external evaluation integrations.
 
 ## Security and operations
 
