@@ -21,7 +21,8 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator
 
@@ -39,6 +40,8 @@ from vmt_intelligence.engines.adapters.faster_whisper import FasterWhisperBacken
 from vmt_intelligence.engines.vision import VisionEngine
 from vmt_intelligence.engines.ocr import OCREngine, VisionOCRBackend
 from vmt_intelligence.engines.adapters.opencv_video import OpenCVVideoAdapter
+from vmt_intelligence.engines.voice import VoiceEngine
+from vmt_intelligence.engines.adapters.piper_voice import PiperVoiceBackend
 
 
 class QueryRequest(BaseModel):
@@ -84,6 +87,18 @@ class AgentRequest(BaseModel):
             raise ValueError("Question must not be blank.")
         return value
 
+class VoiceRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+
+    @field_validator("text")
+    @classmethod
+    def voice_text_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Text must not be blank.")
+        return value
+
+
 class DocumentAccessRequest(BaseModel):
     principals: list[str] = Field(max_length=100)
 
@@ -98,7 +113,8 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                agent_client=None, tool_audit_path: str | Path | None = None,
                speech_engine: SpeechEngine | None = None,
                vision_engine: VisionEngine | None = None,
-               ocr_engine: OCREngine | None = None) -> FastAPI:
+               ocr_engine: OCREngine | None = None,
+               voice_engine: VoiceEngine | None = None) -> FastAPI:
     """Create an API. Unauthenticated access is opt-in for isolated tests only."""
     documents_root = document_store.documents_root if document_store else Path(os.getenv("VMT_DOCUMENTS", "documents")).resolve()
     archive_root = document_store.archive_root if document_store else Path(os.getenv("VMT_ARCHIVE", "document-archive")).resolve()
@@ -127,6 +143,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
     speech_service = speech_engine
     vision_service = vision_engine
     ocr_service = ocr_engine
+    voice_service = voice_engine
     token = api_token if api_token is not None else os.getenv("VMT_API_TOKEN")
     privileged_token = admin_token if admin_token is not None else os.getenv("VMT_API_ADMIN_TOKEN", token)
     answer_model = model or os.getenv("VMT_CHAT_MODEL", "gemma4:12b")
@@ -436,6 +453,50 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             raise HTTPException(status_code=422, detail="OCR extraction failed.") from exc
         finally:
             path.unlink(missing_ok=True)
+
+    def get_voice_engine() -> VoiceEngine:
+        nonlocal voice_service
+        if voice_service is None and os.getenv("VMT_ENABLE_VOICE", "0").strip() == "1":
+            model_path = os.getenv("VMT_PIPER_MODEL", "").strip()
+            if not model_path:
+                raise HTTPException(status_code=503, detail="Set VMT_PIPER_MODEL to a pre-provisioned Piper ONNX voice.")
+            config_path = os.getenv("VMT_PIPER_CONFIG", "").strip() or None
+            voice_service = VoiceEngine(
+                PiperVoiceBackend(
+                    model_path,
+                    config_path=config_path,
+                    use_cuda=os.getenv("VMT_PIPER_USE_CUDA", "0").strip() == "1",
+                ),
+                max_chars=int(os.getenv("VMT_MAX_TTS_CHARS", "20000")),
+            )
+        if voice_service is None:
+            raise HTTPException(status_code=503, detail="Text-to-speech is disabled. Set VMT_ENABLE_VOICE=1 and configure a Piper model.")
+        return voice_service
+
+    @app.post("/v1/voice/synthesize")
+    def voice_synthesize(payload: VoiceRequest, _principal: str = Depends(authorize)):
+        current = get_voice_engine()
+        temp_root = Path(os.getenv("VMT_MEDIA_TEMP", ".rag_index/media-tmp")).resolve()
+        temp_root.mkdir(parents=True, exist_ok=True)
+        output = temp_root / f"{uuid4().hex}.wav"
+        try:
+            run_media_locked(current.synthesize, payload.text, output)
+            maximum = int(os.getenv("VMT_MAX_TTS_OUTPUT_BYTES", "50000000"))
+            if output.stat().st_size > maximum:
+                raise HTTPException(status_code=413, detail="Generated audio exceeds the configured output limit.")
+            return FileResponse(
+                output, media_type="audio/wav", filename="speech.wav",
+                background=BackgroundTask(lambda: output.unlink(missing_ok=True)),
+            )
+        except HTTPException:
+            output.unlink(missing_ok=True)
+            raise
+        except RuntimeError as exc:
+            output.unlink(missing_ok=True)
+            raise HTTPException(status_code=503, detail="Text-to-speech backend is unavailable.") from exc
+        except (ValueError, OSError) as exc:
+            output.unlink(missing_ok=True)
+            raise HTTPException(status_code=422, detail="Text-to-speech synthesis failed.") from exc
 
     @app.post("/v1/video/analyze")
     async def video_analyze(file: UploadFile = File(...),
