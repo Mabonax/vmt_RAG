@@ -34,6 +34,7 @@ from vmt_intelligence.tools import builtin as builtin_tools
 from vmt_intelligence.models.model_router import ModelRouter
 from vmt_intelligence.models.ollama_client import OllamaError
 from vmt_intelligence.documents.lifecycle import DocumentStore, DocumentWorker
+from vmt_intelligence.documents.multimodal import render_media_evidence
 from vmt_intelligence.engines.rag import MAX_DOCUMENT_BYTES, SUPPORTED
 from vmt_intelligence.engines.speech import SpeechEngine
 from vmt_intelligence.engines.adapters.faster_whisper import FasterWhisperBackend
@@ -562,6 +563,158 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         finally:
             path.unlink(missing_ok=True)
             audio_path.unlink(missing_ok=True)
+
+    @app.post("/v1/media/ingest", status_code=202, dependencies=[Depends(authorize_admin)])
+    async def ingest_multimodal_media(
+        file: UploadFile = File(...),
+        media_type: str = Form("auto"),
+        classification: str = Form("internal"),
+        description: str = Form(""),
+        owner: str = Form("system"),
+        allowed_principals: str = Form("default"),
+        include_ocr: bool = Form(True),
+        include_audio: bool = Form(True),
+        interval: float = Form(5.0),
+        max_frames: int = Form(12),
+        language: str | None = Form(None),
+    ):
+        raw_name = (file.filename or "upload").replace("\\", "/").split("/")[-1]
+        suffix = Path(raw_name).suffix.lower()
+        inferred = ("image" if suffix in IMAGE_EXTENSIONS else
+                    "video" if suffix in VIDEO_EXTENSIONS else
+                    "audio" if suffix in AUDIO_EXTENSIONS else "")
+        selected_type = inferred if media_type == "auto" else media_type
+        if selected_type not in {"image", "audio", "video"} or selected_type != inferred:
+            await file.close()
+            raise HTTPException(status_code=415, detail="Media type does not match a supported file extension.")
+        if classification not in {"public", "internal", "confidential", "restricted"}:
+            await file.close()
+            raise HTTPException(status_code=422, detail="Invalid document classification.")
+        if len(description) > 1000:
+            await file.close()
+            raise HTTPException(status_code=422, detail="Description is too long.")
+        owner = owner.strip()
+        if not owner or len(owner) > 120:
+            await file.close()
+            raise HTTPException(status_code=422, detail="Owner must be 1 to 120 characters.")
+        grants = sorted(set(part.strip() for part in allowed_principals.split(",") if part.strip()))
+        if not grants or len(grants) > 100 or any(
+            not re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", principal_id) for principal_id in grants
+        ):
+            await file.close()
+            raise HTTPException(status_code=422, detail="Provide 1 to 100 valid allowed principal IDs.")
+        if selected_type == "video" and (not 1 <= interval <= 60 or not 1 <= max_frames <= 20):
+            await file.close()
+            raise HTTPException(status_code=422, detail="Interval must be 1–60 seconds and max_frames 1–20.")
+        if language is not None and (len(language) > 20 or not re.fullmatch(r"[A-Za-z-]+", language)):
+            await file.close()
+            raise HTTPException(status_code=422, detail="Language must be a short language code, for example en.")
+
+        limits = {
+            "image": int(os.getenv("VMT_MAX_IMAGE_BYTES", "20000000")),
+            "audio": int(os.getenv("VMT_MAX_AUDIO_BYTES", "50000000")),
+            "video": int(os.getenv("VMT_MAX_VIDEO_BYTES", "100000000")),
+        }
+        allowed = IMAGE_EXTENSIONS if selected_type == "image" else (
+            VIDEO_EXTENSIONS if selected_type == "video" else AUDIO_EXTENSIONS - VIDEO_EXTENSIONS
+        )
+        path, size = await stage_media(file, allowed, limits[selected_type])
+        with path.open("rb") as source_file:
+            source_sha256 = hashlib.file_digest(source_file, "sha256").hexdigest()
+        audio_path = Path(os.getenv("VMT_MEDIA_TEMP", ".rag_index/media-tmp")).resolve() / f"{uuid4().hex}.wav"
+        destination = None
+        try:
+            if selected_type == "audio":
+                result = await run_in_threadpool(
+                    run_media_locked, get_speech_engine().transcribe, path, language
+                )
+            elif selected_type == "video":
+                vision = get_vision_engine()
+                duration_limit = float(os.getenv("VMT_MAX_VIDEO_DURATION", "900"))
+                speech = get_speech_engine() if include_audio else None
+                extractor = FFmpegAudioExtractor(
+                    ffmpeg=os.getenv("VMT_FFMPEG_BINARY") or None,
+                    ffprobe=os.getenv("VMT_FFPROBE_BINARY") or None,
+                    timeout_seconds=float(os.getenv("VMT_FFMPEG_TIMEOUT", str(duration_limit * 3 + 30))),
+                    max_output_bytes=int(os.getenv("VMT_MAX_EXTRACTED_AUDIO_BYTES", "100000000")),
+                ) if include_audio else None
+                pipeline = MultimodalVideoPipeline(
+                    vision, speech_engine=speech, audio_extractor=extractor,
+                    max_duration_seconds=duration_limit,
+                )
+                result = await run_in_threadpool(
+                    run_media_locked, pipeline.analyze, path,
+                    audio_output=audio_path, include_audio=include_audio,
+                    language=language, interval=interval, max_frames=max_frames,
+                    include_ocr=include_ocr,
+                )
+            else:
+                vision = get_vision_engine()
+                description_result = await run_in_threadpool(
+                    run_media_locked, vision.describe, path, "Describe the visible content and important objects."
+                )
+                ocr_result = await run_in_threadpool(
+                    run_media_locked, get_ocr_engine().extract, path
+                )
+                result = SimpleNamespace(
+                    description=description_result.text,
+                    ocr_text=ocr_result.text,
+                )
+
+            evidence = render_media_evidence(
+                media_type=selected_type, source_filename=raw_name,
+                source_sha256=source_sha256, source_size_bytes=size, result=result,
+            )
+            if len(evidence.encode("utf-8")) > MAX_DOCUMENT_BYTES:
+                raise HTTPException(status_code=413, detail="Generated evidence exceeds the document ingestion limit.")
+            document_id = uuid4().hex
+            stem = re.sub(r"[^A-Za-z0-9._ -]", "_", Path(raw_name).stem).strip(" .")[:120] or "media"
+            filename = f"{stem}-evidence.md"
+            relative_path = f"{document_id}/{filename}"
+            destination = documents_root / relative_path
+            destination.parent.mkdir(parents=True, exist_ok=False)
+            destination.write_text(evidence, encoding="utf-8")
+            evidence_size = destination.stat().st_size
+            with destination.open("rb") as evidence_file:
+                evidence_sha256 = hashlib.file_digest(evidence_file, "sha256").hexdigest()
+            try:
+                document = store.create_document(
+                    document_id=document_id, filename=filename,
+                    relative_path=relative_path, storage_path=destination,
+                    content_type="text/markdown", size_bytes=evidence_size,
+                    sha256=evidence_sha256, classification=classification,
+                    description=(description.strip() or
+                        f"Machine-generated {selected_type} evidence from {raw_name}; source SHA-256 {source_sha256}."),
+                    owner=owner, principals=tuple(grants),
+                )
+            except Exception:
+                destination.unlink(missing_ok=True)
+                destination.parent.rmdir()
+                destination = None
+                raise
+            return {
+                "document": document,
+                "media_source": {
+                    "filename": raw_name, "media_type": selected_type,
+                    "size_bytes": size, "sha256": source_sha256,
+                    "original_media_retained": False,
+                },
+                "ingestion": "queued",
+            }
+        except HTTPException:
+            raise
+        except TimeoutError as exc:
+            raise HTTPException(status_code=504, detail="Media processing exceeded its time limit.") from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail="A required local media backend is unavailable.") from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=422, detail="Media could not be processed into searchable evidence.") from exc
+        finally:
+            path.unlink(missing_ok=True)
+            audio_path.unlink(missing_ok=True)
+            if destination is not None and destination.exists() and not store.get_document(destination.parent.name):
+                destination.unlink(missing_ok=True)
+                destination.parent.rmdir()
 
     @app.post("/v1/retrieve")
     def retrieve(payload: RetrieveRequest, principal: str = Depends(authorize)):
