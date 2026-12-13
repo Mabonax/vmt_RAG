@@ -113,7 +113,8 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                agent_client=None, tool_audit_path: str | Path | None = None,
                speech_engine: SpeechEngine | None = None,
                vision_engine: VisionEngine | None = None,
-               ocr_engine: OCREngine | None = None,\n               voice_engine: VoiceEngine | None = None) -> FastAPI:
+               ocr_engine: OCREngine | None = None,
+               voice_engine: VoiceEngine | None = None) -> FastAPI:
     """Create an API. Unauthenticated access is opt-in for isolated tests only."""
     documents_root = document_store.documents_root if document_store else Path(os.getenv("VMT_DOCUMENTS", "documents")).resolve()
     archive_root = document_store.archive_root if document_store else Path(os.getenv("VMT_ARCHIVE", "document-archive")).resolve()
