@@ -35,7 +35,7 @@ class ToolRegistryTests(unittest.TestCase):
                 executor.execute("lookup", {"key": "x"}, principal="alice",
                                  request_id="req-1", permissions=set())
             result = executor.execute("lookup", {"key": "x"}, principal="alice",
-                                      request_id="req-2", permissions=set())
+                                      request_id="req-2", permissions={"lookup:read"})
             self.assertEqual(result, '{"key": "x"}')
             import sqlite3
             with sqlite3.connect(audit.path) as db:
