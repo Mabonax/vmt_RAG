@@ -108,6 +108,10 @@ class RAGTests(unittest.TestCase):
         self.assertIn("PDF page 7", text)
         self.assertEqual(len(sources), 1)
         self.assertEqual(rag.citation_ids("Fact [Source 1]."), {1})
+        media = rag.Chunk("townhall-evidence.md", None, 2,
+                          "- [00:42.000–00:45.000] **SPEECH:** Launch is Monday.")
+        media_context, _ = rag.context_for([(media, 0.8)], 500)
+        self.assertIn("media timestamp 42.000s–45.000s", media_context)
         self.assertEqual(rag.context_for([(passage, 0.9)], 1), ("", []))
 
     def test_empty_search(self):

@@ -18,6 +18,7 @@ import numpy as np
 
 from vmt_intelligence.models.model_router import ModelRouter
 from vmt_intelligence.models.ollama_client import OllamaClient, OllamaError
+from vmt_intelligence.engines.evidence import evidence_locator
 
 BASE = Path(__file__).resolve().parents[2]
 EMBED_MODEL = "nomic-embed-text:latest"
@@ -372,6 +373,13 @@ def context_for(results, budget):
         label = f"[Source {number}] {chunk.source} | chunk {chunk.number}"
         if chunk.page is not None:
             label += f" | PDF page {chunk.page}"
+        locator = evidence_locator(chunk.source, chunk.text)
+        if "timestamp_start_seconds" in locator:
+            start = locator["timestamp_start_seconds"]
+            end = locator.get("timestamp_end_seconds")
+            label += f" | media timestamp {start:.3f}s"
+            if end is not None:
+                label += f"–{end:.3f}s"
         passage = label + "\n" + chunk.text + "\n"
         if len(passage) > budget:
             continue

@@ -26,6 +26,41 @@ class EvaluationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_cases(path)
 
+    def test_timestamp_level_evidence_retrieval(self):
+        from vmt_intelligence.engines.evaluation import RetrievalCase
+
+        chunk = SimpleNamespace(
+            source="townhall-evidence.md",
+            text="- [00:42.000–00:45.000] **SPEECH:** The launch is Monday.",
+        )
+        case = RetrievalCase(
+            "When is the launch?",
+            ("townhall-evidence.md",),
+            ({"source": "townhall-evidence.md", "timestamp_start_seconds": 43.0,
+              "tolerance_seconds": 2.0},),
+        )
+        result = evaluate_retrieval(
+            [case], lambda _query, top=5: [(chunk, 0.9)], top=1
+        )
+        self.assertEqual(result["evidence_locator_cases"], 1)
+        self.assertEqual(result["evidence_locator_hit_rate"], 1.0)
+        self.assertTrue(result["results"][0]["evidence_locator_hit"])
+
+    def test_load_timestamp_evidence_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cases.jsonl"
+            path.write_text(json.dumps({
+                "question": "What was said?",
+                "relevant_sources": ["townhall-evidence.md"],
+                "relevant_evidence": [{
+                    "source": "townhall-evidence.md",
+                    "timestamp_start_seconds": 42.0,
+                    "tolerance_seconds": 1.5,
+                }],
+            }) + "\n", encoding="utf-8")
+            case = load_cases(path)[0]
+            self.assertEqual(case.relevant_evidence[0]["timestamp_start_seconds"], 42.0)
+
     def test_ragas_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "ragas.jsonl"
