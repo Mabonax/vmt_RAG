@@ -99,7 +99,8 @@ class Agent:
             history: list[dict] | None = None,
             approve: Callable[[ToolSpec, dict], bool] | None = None,
             executor=None, principal: str = "default", request_id: str = "local",
-            permissions: set[str] | None = None) -> AgentResult:
+            permissions: set[str] | None = None, chat_options: dict | None = None,
+            keep_alive: str | None = None) -> AgentResult:
         """Run a bounded loop; executor, when supplied, owns policy and audit."""
         if not prompt.strip():
             raise ValueError("Prompt must not be empty.")
@@ -113,7 +114,11 @@ class Agent:
         audit: list[dict] = []
         total_calls = 0
         for round_no in range(self.max_tool_rounds + 1):
-            response = client.chat(model, messages, tools=schemas if schemas else None)
+            if chat_options is None and keep_alive is None:
+                response = client.chat(model, messages, tools=schemas if schemas else None)
+            else:
+                response = client.chat(model, messages, tools=schemas if schemas else None,
+                                       options=chat_options, keep_alive=keep_alive or "5m")
             assistant = response.get("message") or {}
             calls = assistant.get("tool_calls") or []
             content = assistant.get("content", "")
