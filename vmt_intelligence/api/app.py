@@ -383,6 +383,9 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                 executor=tool_executor, principal=principal,
                 request_id=request.state.request_id,
                 permissions={"knowledge:read"},
+                chat_options={"temperature": 0.1, "num_ctx": int(os.getenv("VMT_AGENT_CONTEXT", "8192")),
+                              "num_predict": int(os.getenv("VMT_AGENT_MAX_OUTPUT", "1200"))},
+                keep_alive=os.getenv("VMT_AGENT_KEEP_ALIVE", "5m"),
             )
         except LookupError:
             raise HTTPException(status_code=503, detail="Configured local agent model is not installed.")
