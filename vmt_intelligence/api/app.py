@@ -40,6 +40,8 @@ from vmt_intelligence.engines.adapters.faster_whisper import FasterWhisperBacken
 from vmt_intelligence.engines.vision import VisionEngine
 from vmt_intelligence.engines.ocr import OCREngine, VisionOCRBackend
 from vmt_intelligence.engines.adapters.opencv_video import OpenCVVideoAdapter
+from vmt_intelligence.engines.adapters.ffmpeg_audio import FFmpegAudioExtractor
+from vmt_intelligence.engines.multimodal_video import MultimodalVideoPipeline
 from vmt_intelligence.engines.voice import VoiceEngine
 from vmt_intelligence.engines.adapters.piper_voice import PiperVoiceBackend
 
@@ -504,42 +506,62 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                             max_frames: int = Form(12),
                             question: str = Form("Describe the key events and visual content."),
                             include_ocr: bool = Form(False),
+                            include_audio: bool = Form(False),
+                            language: str | None = Form(None),
                             _principal: str = Depends(authorize)):
         if not 1 <= interval <= 60 or not 1 <= max_frames <= 20:
             raise HTTPException(status_code=422, detail="Interval must be 1–60 seconds and max_frames 1–20.")
         if not question.strip() or len(question) > 2000:
             raise HTTPException(status_code=422, detail="Question must contain 1 to 2000 characters.")
+        if language is not None and (len(language) > 20 or not re.fullmatch(r"[A-Za-z-]+", language)):
+            raise HTTPException(status_code=422, detail="Language must be a short language code, for example en.")
         path, size = await stage_media(file, VIDEO_EXTENSIONS,
             int(os.getenv("VMT_MAX_VIDEO_BYTES", "100000000")))
+        temp_root = Path(os.getenv("VMT_MEDIA_TEMP", ".rag_index/media-tmp")).resolve()
+        audio_path = temp_root / f"{uuid4().hex}.wav"
         try:
             vision = get_vision_engine()
-            adapter = OpenCVVideoAdapter(
-                vision,
-                max_duration_seconds=float(os.getenv("VMT_MAX_VIDEO_DURATION", "900")),
+            duration_limit = float(os.getenv("VMT_MAX_VIDEO_DURATION", "900"))
+            speech = get_speech_engine() if include_audio else None
+            extractor = FFmpegAudioExtractor(
+                ffmpeg=os.getenv("VMT_FFMPEG_BINARY") or None,
+                ffprobe=os.getenv("VMT_FFPROBE_BINARY") or None,
+                timeout_seconds=float(os.getenv("VMT_FFMPEG_TIMEOUT", str(duration_limit * 3 + 30))),
+                max_output_bytes=int(os.getenv("VMT_MAX_EXTRACTED_AUDIO_BYTES", "100000000")),
+            ) if include_audio else None
+            pipeline = MultimodalVideoPipeline(
+                vision, speech_engine=speech, audio_extractor=extractor,
+                max_duration_seconds=duration_limit,
             )
-            summary = await run_in_threadpool(
-                run_media_locked, adapter.analyze, path,
-                interval=interval, max_frames=max_frames,
+            result = await run_in_threadpool(
+                run_media_locked, pipeline.analyze, path,
+                audio_output=audio_path, include_audio=include_audio,
+                language=language, interval=interval, max_frames=max_frames,
                 question=question, include_ocr=include_ocr,
             )
             return {
-                "duration_seconds": summary.duration,
-                "frames": [{"timestamp_seconds": timestamp, "description": description}
-                           for timestamp, description in summary.frames],
-                "ocr_frames": [{"timestamp_seconds": timestamp, "text": text}
-                               for timestamp, text in summary.ocr_frames],
-                "audio_transcript": None,
-                "audio_analysis": "not_configured",
+                "duration_seconds": result.duration_seconds,
+                "frames": list(result.frames),
+                "ocr_frames": list(result.ocr_frames),
+                "audio_transcript": result.transcript,
+                "audio_transcript_segments": list(result.transcript_segments),
+                "audio_language": result.language,
+                "audio_analysis": result.audio_status,
+                "timeline": list(result.timeline),
                 "size_bytes": size,
+                "request_id": request.state.request_id,
             }
         except HTTPException:
             raise
+        except TimeoutError as exc:
+            raise HTTPException(status_code=504, detail="Video audio extraction exceeded its processing time limit.") from exc
         except RuntimeError as exc:
-            raise HTTPException(status_code=503, detail="Video decoder or vision backend is unavailable.") from exc
+            raise HTTPException(status_code=503, detail="Video, audio or speech backend is unavailable.") from exc
         except (ValueError, OSError) as exc:
             raise HTTPException(status_code=422, detail="Video analysis could not process this file.") from exc
         finally:
             path.unlink(missing_ok=True)
+            audio_path.unlink(missing_ok=True)
 
     @app.post("/v1/retrieve")
     def retrieve(payload: RetrieveRequest, principal: str = Depends(authorize)):
