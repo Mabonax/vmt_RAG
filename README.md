@@ -105,6 +105,7 @@ uv pip install -r requirements-rerank.txt
 uv pip install -r requirements-docling.txt
 uv pip install -r requirements-agents.txt
 uv pip install -r requirements-mcp.txt
+uv pip install -r requirements-mcp.txt
 uv pip install -r requirements-speech.txt
 uv pip install -r requirements-evaluation.txt
 ```
@@ -112,7 +113,7 @@ uv pip install -r requirements-evaluation.txt
 - Cross-encoder reranking is CPU-first; keep it off a 6 GB GPU shared with Ollama unless profiled.
 - Docling is currently an extraction adapter; it is not yet wired into the canonical page-provenance indexer.
 - LangGraph accepts host-provided functions and does not grant arbitrary shell or filesystem access.
-- MCP exposes read-only document search and source listing.
+- MCP SDK v2 exposes ACL-filtered tools, resources and prompts over STDIO or authenticated Streamable HTTP; an outbound MCP client adapter supports remote discovery and calls.
 - faster-whisper defaults to CPU/int8.
 - Video analysis can optionally combine sampled vision frames, OCR and speech segments. Install FFmpeg/ffprobe on the host, `requirements-video.txt` and `requirements-speech.txt`, then set `VMT_ENABLE_SPEECH=1`; send `include_audio=true` to `POST /v1/video/analyze`.
 - Managed multimodal ingestion: administrative `POST /v1/media/ingest` converts image/audio/video uploads into provenance-bearing Markdown evidence, then queues the generated record in the existing document lifecycle for ACL-controlled RAG indexing. Original media is deleted after processing.
