@@ -246,8 +246,9 @@ def build_server(
 
 
 def main() -> None:
-    server, engine, _store = build_server()
     transport = os.getenv("VMT_MCP_TRANSPORT", "stdio").strip().lower()
+    # Remote HTTP is always authenticated; a forgotten environment flag must not open it.
+    server, engine, _store = build_server(http_auth=(transport == "streamable-http"))
     try:
         if transport == "stdio":
             # STDIO has no HTTP auth; its security boundary is the trusted parent process.
