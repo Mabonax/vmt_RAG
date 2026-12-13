@@ -51,9 +51,11 @@ def evaluate_retrieval(cases: Iterable[RetrievalCase], retrieve, *, top: int = 5
             locator_hit = any(
                 item[0].source == target["source"] and (
                     "timestamp_start_seconds" not in target or (
-                        "timestamp_start_seconds" in evidence_locator(item[0].source, item[0].text)
-                        and abs(evidence_locator(item[0].source, item[0].text)["timestamp_start_seconds"]
-                                - float(target["timestamp_start_seconds"])) <= float(target.get("tolerance_seconds", 2.0))
+                        any(
+                        abs(locator["start_seconds"] - float(target["timestamp_start_seconds"]))
+                        <= float(target.get("tolerance_seconds", 2.0))
+                        for locator in evidence_locator(item[0].source, item[0].text).get("timestamp_ranges_seconds", [])
+                    )
                     )
                 )
                 for item in found for target in case.relevant_evidence
