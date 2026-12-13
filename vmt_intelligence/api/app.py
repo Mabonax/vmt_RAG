@@ -306,7 +306,8 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                     output.write(block)
             if size == 0:
                 raise HTTPException(status_code=422, detail="Uploaded media is empty.")
-            with path.open("rb") as media_file:\n                header = media_file.read(16)
+            with path.open("rb") as media_file:
+                header = media_file.read(16)
             valid = True
             if suffix == ".png": valid = header.startswith(b"\\x89PNG\\r\\n\\x1a\\n")
             elif suffix in {".jpg", ".jpeg"}: valid = header.startswith(b"\\xff\\xd8\\xff")
