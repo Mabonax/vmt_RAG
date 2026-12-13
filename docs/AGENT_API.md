@@ -130,3 +130,18 @@ operations exposed through HTTP; asynchronous job queues, progress reporting,
 speaker diarization, audio extraction from video and automatic PDF page rendering
 are not part of this API foundation. The host must supply and validate compatible
 local backends. Faster Whisper may download its selected model on first use; provision model files and network access deliberately for offline deployments.
+
+
+### Video frame analysis
+
+- `POST /v1/video/analyze`: authenticated multipart upload with `file` (MP4,
+  M4V, MOV, AVI, MKV or WebM), optional `interval` (1–60 seconds),
+  `max_frames` (1–20), `question` and `include_ocr`.
+- Install the optional `requirements-video.txt` package to enable the OpenCV
+  decoder. Frames are sampled at bounded timestamps and passed to the configured
+  local vision model. Optional OCR is performed against the sampled frames.
+- `VMT_MAX_VIDEO_BYTES` defaults to 100 MB; `VMT_MAX_VIDEO_DURATION` defaults
+  to 900 seconds.
+- This endpoint analyses visual frames only. It does not extract or transcribe
+  the video's audio track. The response explicitly marks audio analysis as
+  `not_configured`.

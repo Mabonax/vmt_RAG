@@ -38,6 +38,7 @@ from vmt_intelligence.engines.speech import SpeechEngine
 from vmt_intelligence.engines.adapters.faster_whisper import FasterWhisperBackend
 from vmt_intelligence.engines.vision import VisionEngine
 from vmt_intelligence.engines.ocr import OCREngine, VisionOCRBackend
+from vmt_intelligence.engines.adapters.opencv_video import OpenCVVideoAdapter
 
 
 class QueryRequest(BaseModel):
@@ -284,6 +285,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
     IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
     AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".opus", ".webm", ".mp4"}
     OCR_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
+    VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".avi", ".mkv", ".webm"}
 
     async def stage_media(file: UploadFile, allowed: set[str], limit: int) -> tuple[Path, int]:
         raw_name = (file.filename or "upload").replace("\\", "/").split("/")[-1]
@@ -321,7 +323,9 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             elif suffix == ".ogg" or suffix == ".opus": valid = header.startswith(b"OggS")
             elif suffix == ".mp3": valid = header.startswith(b"ID3") or (len(header) >= 2 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0)
             elif suffix in {".m4a", ".mp4"}: valid = len(header) >= 8 and header[4:8] == b"ftyp"
-            elif suffix == ".webm": valid = header.startswith(bytes.fromhex("1a45dfa3"))
+            elif suffix in {".webm", ".mkv"}: valid = header.startswith(bytes.fromhex("1a45dfa3"))
+            elif suffix in {".mp4", ".m4v", ".mov"}: valid = len(header) >= 8 and header[4:8] == b"ftyp"
+            elif suffix == ".avi": valid = len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"AVI "
             if not valid:
                 raise HTTPException(status_code=415, detail="File content does not match its media extension.")
             return path, size
@@ -331,9 +335,9 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         finally:
             await file.close()
 
-    def run_media_locked(handler, *args):
+    def run_media_locked(handler, *args, **kwargs):
         with model_lock:
-            return handler(*args)
+            return handler(*args, **kwargs)
 
     def get_vision_engine() -> VisionEngine:
         nonlocal vision_service
@@ -430,6 +434,49 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             raise HTTPException(status_code=503, detail="OCR backend or PDF renderer is unavailable.") from exc
         except (ValueError, OSError) as exc:
             raise HTTPException(status_code=422, detail="OCR extraction failed.") from exc
+        finally:
+            path.unlink(missing_ok=True)
+
+    @app.post("/v1/video/analyze")
+    async def video_analyze(file: UploadFile = File(...),
+                            interval: float = Form(5.0),
+                            max_frames: int = Form(12),
+                            question: str = Form("Describe the key events and visual content."),
+                            include_ocr: bool = Form(False),
+                            _principal: str = Depends(authorize)):
+        if not 1 <= interval <= 60 or not 1 <= max_frames <= 20:
+            raise HTTPException(status_code=422, detail="Interval must be 1–60 seconds and max_frames 1–20.")
+        if not question.strip() or len(question) > 2000:
+            raise HTTPException(status_code=422, detail="Question must contain 1 to 2000 characters.")
+        path, size = await stage_media(file, VIDEO_EXTENSIONS,
+            int(os.getenv("VMT_MAX_VIDEO_BYTES", "100000000")))
+        try:
+            vision = get_vision_engine()
+            adapter = OpenCVVideoAdapter(
+                vision,
+                max_duration_seconds=float(os.getenv("VMT_MAX_VIDEO_DURATION", "900")),
+            )
+            summary = await run_in_threadpool(
+                run_media_locked, adapter.analyze, path,
+                interval=interval, max_frames=max_frames,
+                question=question, include_ocr=include_ocr,
+            )
+            return {
+                "duration_seconds": summary.duration,
+                "frames": [{"timestamp_seconds": timestamp, "description": description}
+                           for timestamp, description in summary.frames],
+                "ocr_frames": [{"timestamp_seconds": timestamp, "text": text}
+                               for timestamp, text in summary.ocr_frames],
+                "audio_transcript": None,
+                "audio_analysis": "not_configured",
+                "size_bytes": size,
+            }
+        except HTTPException:
+            raise
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail="Video decoder or vision backend is unavailable.") from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=422, detail="Video analysis could not process this file.") from exc
         finally:
             path.unlink(missing_ok=True)
 

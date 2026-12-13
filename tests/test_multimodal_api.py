@@ -120,5 +120,46 @@ class MultimodalApiTests(unittest.TestCase):
         self.assertEqual(list(self.media_temp.glob("*")), [])
 
 
+
+    def test_video_endpoint_samples_frames_and_reports_audio_as_unconfigured(self):
+        from types import SimpleNamespace
+        from vmt_intelligence.engines.vision import VisionResult
+
+        class Capture:
+            def __init__(self, _path):
+                self.released = False
+            def isOpened(self): return True
+            def get(self, prop): return 5.0 if prop == 5 else 10.0 if prop == 7 else 0.0
+            def set(self, _prop, _value): return True
+            def read(self): return True, object()
+            def release(self): self.released = True
+
+        capture_holder = {}
+        def video_capture(path):
+            capture_holder["capture"] = Capture(path)
+            return capture_holder["capture"]
+        fake_cv2 = SimpleNamespace(
+            CAP_PROP_FPS=5, CAP_PROP_FRAME_COUNT=7, CAP_PROP_POS_MSEC=0,
+            VideoCapture=video_capture,
+            imencode=lambda _extension, _frame: (True, memoryview(b"jpeg-frame")),
+        )
+
+        class VideoVision:
+            def describe_bytes(self, data, question, *, mime_type):
+                return VisionResult("A scene description.", "fake-vision")
+
+        client = TestClient(create_app(api_token="multimodal-secret", vision_engine=VideoVision()))
+        mp4 = bytes.fromhex("000000186674797069736f6d") + b"video-data"
+        with patch.dict("sys.modules", {"cv2": fake_cv2}):
+            response = client.post("/v1/video/analyze", headers=self.headers,
+                files={"file": ("clip.mp4", mp4, "video/mp4")},
+                data={"interval": "1", "max_frames": "3"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(response.json()["frames"]), 3)
+        self.assertEqual(response.json()["audio_analysis"], "not_configured")
+        self.assertIsNone(response.json()["audio_transcript"])
+        self.assertTrue(capture_holder["capture"].released)
+
+
 if __name__ == "__main__":
     unittest.main()
