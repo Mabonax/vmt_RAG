@@ -15,6 +15,7 @@ class ToolRegistryTests(unittest.TestCase):
             parameters={"type": "object", "properties": {
                 "key": {"type": "string", "minLength": 1, "maxLength": 12}},
                 "required": ["key"], "additionalProperties": False},
+            permissions=("lookup:read",),
         ))
 
     def test_nested_schema_validation_rejects_unknown_and_bad_values(self):
