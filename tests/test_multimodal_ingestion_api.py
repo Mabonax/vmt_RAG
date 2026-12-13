@@ -28,6 +28,10 @@ class FakeVision:
         from vmt_intelligence.engines.vision import VisionResult
         return VisionResult("A meeting room with a presentation screen.", "test-vision")
 
+    def describe_bytes(self, data, question, *, mime_type):
+        from vmt_intelligence.engines.vision import VisionResult
+        return VisionResult("A person presenting project milestones.", "test-vision")
+
 
 class FakeOCR:
     def extract(self, path):
@@ -101,6 +105,32 @@ class MultimodalIngestionApiTests(unittest.TestCase):
         self.assertIn("A meeting room with a presentation screen.", evidence)
         self.assertIn("PROJECT LAUNCH", evidence)
         self.assertEqual(document["content_type"], "text/markdown")
+
+    def test_video_ingestion_creates_timestamped_evidence_document(self):
+        from types import SimpleNamespace
+        fake_cv2 = SimpleNamespace(
+            CAP_PROP_FPS=5, CAP_PROP_FRAME_COUNT=7, CAP_PROP_POS_MSEC=0,
+            VideoCapture=lambda path: SimpleNamespace(
+                isOpened=lambda: True, get=lambda prop: 5.0 if prop == 5 else 10.0,
+                set=lambda prop, value: True, read=lambda: (True, object()),
+                release=lambda: None,
+            ),
+            imencode=lambda extension, frame: (True, memoryview(b"jpeg-frame")),
+        )
+        mp4 = bytes.fromhex("000000186674797069736f6d") + b"video-data"
+        with patch.dict("sys.modules", {"cv2": fake_cv2}):
+            response = self.client.post(
+                "/v1/media/ingest", headers=self.headers,
+                files={"file": ("townhall.mp4", mp4, "video/mp4")},
+                data={"media_type": "video", "include_audio": "false",
+                      "include_ocr": "false", "allowed_principals": "alice"},
+            )
+        self.assertEqual(response.status_code, 202, response.text)
+        document = response.json()["document"]
+        evidence = (self.documents / document["relative_path"]).read_text(encoding="utf-8")
+        self.assertIn("townhall.mp4", evidence)
+        self.assertIn("VISUAL:", evidence)
+        self.assertTrue(self.store.can_read_document(document["id"], "alice"))
 
     def test_rejects_mismatched_declared_media_type(self):
         wav = b"RIFF" + bytes(4) + b"WAVE" + b"audio-content"
