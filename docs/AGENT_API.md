@@ -82,8 +82,8 @@ Always available locally:
 
 Opt-in external providers (`VMT_ENABLE_EXTERNAL_TOOLS=1`):
 - `get_weather` and `get_weather_forecast`: Open-Meteo geocoding and forecast APIs.
-- `web_search`: Brave Search API, enabled only when `BRAVE_SEARCH_API_KEY` is present.
-- External tools require the host to grant the `network:read` capability. They are read-only; no arbitrary URL fetch or network destination is model-controlled.
+- `web_search`: Brave Web Search API, enabled only when `BRAVE_SEARCH_API_KEY` is present. Results include a retrieval timestamp and article URLs.\n- `search_news`: Brave News Search API, enabled with the same key; supports day/week/month/year freshness filters and returns publication-age metadata where supplied.\n- `get_exchange_rate`: latest ECB reference rates via Frankfurter (no API key); this is not a live tradable FX quote.
+- External tools require the host to grant the `network:read` capability. They are read-only; no arbitrary URL fetch or network destination is model-controlled. Provider requests are restricted to an HTTPS hostname allowlist, reject redirects, use bounded timeouts and cap response size. FX values are ECB reference rates with a provider-supplied date, not executable market prices.
 
 ## Live Ollama acceptance
 

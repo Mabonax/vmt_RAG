@@ -10,19 +10,45 @@ from datetime import datetime, timezone
 import json
 import math
 import os
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.error import HTTPError
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 MAX_RESPONSE_BYTES = 1_000_000
 NETWORK_TIMEOUT = 8
+PROVIDER_HOSTS = {
+    "geocoding-api.open-meteo.com", "api.open-meteo.com",
+    "api.search.brave.com", "api.frankfurter.app",
+}
+
+
+class _RejectRedirects(HTTPRedirectHandler):
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+        return None
+
+
+def _validate_provider_url(url: str) -> None:
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or parsed.hostname not in PROVIDER_HOSTS
+            or parsed.username or parsed.password or parsed.port not in (None, 443)):
+        raise ValueError("External provider URL is not on the approved HTTPS host list.")
 
 
 def _get_json(url: str, *, headers: dict[str, str] | None = None) -> dict:
+    _validate_provider_url(url)
     request = Request(url, headers={"Accept": "application/json", "User-Agent": "VMT-Intelligence/1.0", **(headers or {})})
-    with urlopen(request, timeout=NETWORK_TIMEOUT) as response:
-        raw = response.read(MAX_RESPONSE_BYTES + 1)
+    opener = build_opener(_RejectRedirects())
+    try:
+        with opener.open(request, timeout=NETWORK_TIMEOUT) as response:
+            if response.geturl() != url:
+                raise ValueError("Provider redirects are not permitted.")
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+    except HTTPError as exc:
+        if 300 <= exc.code < 400:
+            raise ValueError("Provider redirects are not permitted.") from exc
+        raise
     if len(raw) > MAX_RESPONSE_BYTES:
         raise ValueError("Provider response exceeded the configured size limit.")
     result = json.loads(raw)
@@ -190,4 +216,45 @@ def web_search(query: str, count: int = 5) -> dict:
             "description": str(item.get("description", ""))[:1000],
             "age": item.get("age"),
         })
-    return {"query": query, "results": results, "source": "Brave Search"}
+    return {"query": query, "results": results, "source": "Brave Search", "retrieved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+
+def search_news(query: str, count: int = 5, freshness: str = "pw") -> dict:
+    """Search recent news via Brave News Search. freshness: pd, pw, pm or py."""
+    key = os.getenv("BRAVE_SEARCH_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("News search is not configured. Set BRAVE_SEARCH_API_KEY.")
+    if not query.strip() or len(query) > 500 or not 1 <= count <= 10:
+        raise ValueError("News query or result count is outside the supported range.")
+    if freshness not in {"pd", "pw", "pm", "py"}:
+        raise ValueError("Freshness must be pd, pw, pm or py.")
+    params = urlencode({"q": query, "count": count, "freshness": freshness})
+    data = _get_json(f"https://api.search.brave.com/res/v1/news/search?{params}",
+                     headers={"X-Subscription-Token": key})
+    results = []
+    for item in (data.get("results") or [])[:count]:
+        results.append({"title": str(item.get("title", ""))[:300],
+                        "url": str(item.get("url", ""))[:1000],
+                        "description": str(item.get("description", ""))[:1000],
+                        "published_at": item.get("page_age") or item.get("age"),
+                        "source": item.get("meta_url", {}).get("hostname") if isinstance(item.get("meta_url"), dict) else None})
+    return {"query": query, "freshness": freshness, "results": results,
+            "source": "Brave News Search", "retrieved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+
+def get_exchange_rate(base: str, quote: str) -> dict:
+    """Return the latest reference FX rate from Frankfurter (ECB reference data)."""
+    base_code, quote_code = base.strip().upper(), quote.strip().upper()
+    if not base_code.isalpha() or len(base_code) != 3 or not quote_code.isalpha() or len(quote_code) != 3:
+        raise ValueError("Use three-letter ISO 4217 currency codes.")
+    if base_code == quote_code:
+        return {"base": base_code, "quote": quote_code, "rate": 1.0, "date": None,
+                "source": "Frankfurter", "source_url": "https://www.frankfurter.app/"}
+    params = urlencode({"from": base_code, "to": quote_code})
+    data = _get_json(f"https://api.frankfurter.app/latest?{params}")
+    rates = data.get("rates") or {}
+    if quote_code not in rates:
+        raise LookupError("No exchange-rate data was returned for that currency pair.")
+    return {"base": base_code, "quote": quote_code, "rate": rates[quote_code],
+            "date": data.get("date"), "source": "Frankfurter (ECB reference rates)",
+            "source_url": "https://www.frankfurter.app/"}

@@ -104,3 +104,35 @@ class ExternalToolPolicyTests(unittest.TestCase):
             self.assertEqual(executor.execute("weather", {}, principal="alice",
                                               request_id="network", permissions={"network:read"}),
                              '{"temp": 20}')
+
+
+class ProviderHardeningTests(unittest.TestCase):
+    def test_provider_url_allowlist_requires_https_and_rejects_untrusted_hosts(self):
+        from vmt_intelligence.tools.builtin import _validate_provider_url
+        _validate_provider_url("https://api.open-meteo.com/v1/forecast")
+        for url in ("http://api.open-meteo.com/v1/forecast",
+                    "https://example.com/data",
+                    "https://api.open-meteo.com.evil.test/data",
+                    "https://user:pass@api.open-meteo.com/data"):
+            with self.assertRaises(ValueError):
+                _validate_provider_url(url)
+
+    def test_fx_and_news_tools_validate_inputs_and_normalize_provider_data(self):
+        from unittest.mock import patch
+        from vmt_intelligence.tools.builtin import get_exchange_rate, search_news
+        with patch("vmt_intelligence.tools.builtin._get_json", return_value={
+            "amount": 1, "base": "USD", "date": "2026-12-11", "rates": {"ZAR": 16.5}
+        }):
+            result = get_exchange_rate("usd", "zar")
+        self.assertEqual(result["rate"], 16.5)
+        self.assertEqual(result["date"], "2026-12-11")
+        with patch.dict("os.environ", {"BRAVE_SEARCH_API_KEY": "test-key"}), patch(
+            "vmt_intelligence.tools.builtin._get_json", return_value={
+                "results": [{"title": "Headline", "url": "https://example.org/story",
+                             "description": "Summary", "page_age": "2 hours ago"}]
+            }):
+            news = search_news("South Africa", freshness="pd")
+        self.assertEqual(news["results"][0]["published_at"], "2 hours ago")
+        self.assertTrue(news["retrieved_at"])
+        with self.assertRaises(ValueError):
+            search_news("x", freshness="forever")

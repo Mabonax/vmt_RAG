@@ -406,7 +406,28 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                 "days": {"type": "integer", "minimum": 1, "maximum": 7}},
                 "required": ["location"], "additionalProperties": False},
         ))
+        tool_registry.register(ToolSpec(
+            name="get_exchange_rate",
+            description="Get the latest ECB reference exchange rate for a three-letter currency pair, such as USD to ZAR. This is reference data, not a tradable quote.",
+            handler=builtin_tools.get_exchange_rate, group="finance", risk="external",
+            permissions=("network:read",), timeout_seconds=12, max_result_chars=3000,
+            parameters={"type": "object", "properties": {
+                "base": {"type": "string", "minLength": 3, "maxLength": 3},
+                "quote": {"type": "string", "minLength": 3, "maxLength": 3}},
+                "required": ["base", "quote"], "additionalProperties": False},
+        ))
         if os.getenv("BRAVE_SEARCH_API_KEY", "").strip():
+            tool_registry.register(ToolSpec(
+                name="search_news",
+                description="Search recent news stories using Brave News Search. Return article URLs, publication-age metadata and retrieval timestamp; distinguish reporting from verified facts.",
+                handler=builtin_tools.search_news, group="news", risk="external",
+                permissions=("network:read",), timeout_seconds=12, max_result_chars=9000,
+                parameters={"type": "object", "properties": {
+                    "query": {"type": "string", "minLength": 1, "maxLength": 500},
+                    "count": {"type": "integer", "minimum": 1, "maximum": 10},
+                    "freshness": {"type": "string", "enum": ["pd", "pw", "pm", "py"]}},
+                    "required": ["query"], "additionalProperties": False},
+            ))
             tool_registry.register(ToolSpec(
                 name="web_search",
                 description="Search public web pages using the configured Brave Search provider. Cite returned URLs and distinguish sources from model knowledge.",
