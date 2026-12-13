@@ -23,7 +23,7 @@ uv run python -m vmt_intelligence.mcp_server
 ```
 
 The principal must have explicit read grants in the VMT document registry.
-STDIO has no HTTP authentication; the process launcher and its environment are
+STDIO defaults to the unassigned principal (with no implicit grants). Set an explicit principal and grant only the documents it needs. STDIO has no HTTP authentication; the process launcher and its environment are
 the trust boundary. Do not configure an untrusted desktop host to inherit
 institutional credentials.
 
