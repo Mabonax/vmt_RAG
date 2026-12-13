@@ -59,10 +59,15 @@ def _parse_case(row: dict, line_no: int) -> AnswerCase:
             if isinstance(citation_id, bool) or not isinstance(citation_id, int) or citation_id < 1:
                 raise ValueError
             name = str(source["source"]).strip()
-            if not name or citation_id in seen_ids:
+            evidence_text = source.get("evidence", "")
+            if not name or citation_id in seen_ids or not isinstance(evidence_text, str):
                 raise ValueError
             seen_ids.add(citation_id)
-            sources.append({"citation_id": citation_id, "source": name})
+            sources.append({
+                "citation_id": citation_id,
+                "source": name,
+                "evidence": evidence_text,
+            })
         claims = []
         for claim in raw_claims:
             if not isinstance(claim, dict):
