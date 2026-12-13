@@ -17,6 +17,7 @@ import re
 import tempfile
 from threading import RLock
 from time import monotonic
+from types import SimpleNamespace
 from typing import Annotated
 from uuid import uuid4
 
