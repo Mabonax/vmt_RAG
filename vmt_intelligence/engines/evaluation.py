@@ -98,3 +98,9 @@ def export_ragas_jsonl(path: str | Path, records: Iterable[dict]) -> int:
             stream.write(json.dumps({key: record[key] for key in required}, ensure_ascii=False) + "\n")
             count += 1
     return count
+
+
+# Answer-level metrics are kept separate from retrieval metrics.
+from vmt_intelligence.engines.answer_evaluation import (  # noqa: E402
+    AnswerCase, AnswerClaim, evaluate_answers, extract_citation_ids, load_answer_cases,
+)
