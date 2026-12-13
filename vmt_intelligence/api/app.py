@@ -330,7 +330,11 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         finally:
             await file.close()
 
-    def run_media_locked(handler, *args):\n        with model_lock:\n            return handler(*args)\n\n    def get_vision_engine() -> VisionEngine:
+    def run_media_locked(handler, *args):
+        with model_lock:
+            return handler(*args)
+
+    def get_vision_engine() -> VisionEngine:
         nonlocal vision_service
         if vision_service is not None:
             return vision_service
