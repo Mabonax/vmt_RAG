@@ -155,7 +155,7 @@ local backends. Faster Whisper may download its selected model on first use; pro
   ONNX voice model and its matching config file locally.
 - Set `VMT_ENABLE_VOICE=1` and `VMT_PIPER_MODEL=/path/to/voice.onnx`.
   Optionally set `VMT_PIPER_CONFIG` and `VMT_PIPER_USE_CUDA=1`.
-- Voice model loading is lazy. The API does not download voice models.
+- Voice model loading is lazy. The API does not download voice models. Check the licence of each selected voice before commercial use or redistribution.
 - `VMT_MAX_TTS_CHARS` defaults to 20,000 and
   `VMT_MAX_TTS_OUTPUT_BYTES` defaults to 50 MB.
 - Generated WAV files are temporary and removed after the response is sent.
