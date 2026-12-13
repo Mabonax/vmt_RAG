@@ -156,7 +156,7 @@ class MultimodalApiTests(unittest.TestCase):
                 data={"interval": "1", "max_frames": "3"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(len(response.json()["frames"]), 3)
-        self.assertEqual(response.json()["audio_analysis"], "not_configured")
+        self.assertEqual(response.json()["audio_analysis"], "not_requested")
         self.assertIsNone(response.json()["audio_transcript"])
         self.assertTrue(capture_holder["capture"].released)
 
