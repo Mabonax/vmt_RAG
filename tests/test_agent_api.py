@@ -17,7 +17,7 @@ class AgentModel:
     def models(self):
         return {"gemma4:12b": "local"}
 
-    def chat(self, model, messages, *, tools=None):
+    def chat(self, model, messages, *, tools=None, options=None, keep_alive="0"):
         self.messages_seen.append(messages)
         if any(message.get("role") == "tool" for message in messages):
             return {"message": {"content": "The indexed policy says retention is seven years."}}
