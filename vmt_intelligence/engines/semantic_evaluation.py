@@ -129,6 +129,7 @@ def evaluate_semantic_support(cases: list[AnswerCase], judge: SemanticJudge) -> 
                     "text": by_id[citation_id].get("evidence", ""),
                 }
                 for citation_id in claim.citation_ids
+                if by_id[citation_id].get("evidence", "").strip()
             ]
             prediction = judge.judge(claim.text, evidence)
             label = prediction.get("label")
