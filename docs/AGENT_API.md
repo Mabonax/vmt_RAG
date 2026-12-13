@@ -104,8 +104,8 @@ added to the document knowledge base.
 - `POST /v1/vision`: multipart fields `file` (PNG, JPEG, WEBP, GIF or BMP) and
   optional `question`. Uses the configured local Ollama vision model.
 - `POST /v1/speech/transcribe`: multipart fields `file` (WAV, MP3, M4A, FLAC,
-  OGG/Opus, WebM or MP4) and optional language code. Requires an injected
-  `SpeechEngine` with a configured backend; no speech model is silently downloaded.
+  OGG/Opus, WebM or MP4) and optional language code. Can use an injected
+  `SpeechEngine`, or opt in to the local Faster Whisper adapter.
 - `POST /v1/ocr`: multipart `file` (supported image or PDF). Images use the
   configured vision model as an OCR backend by default. PDFs preserve native page
   text; scanned pages require an injected `OCREngine` with both a renderer and
@@ -114,6 +114,10 @@ added to the document knowledge base.
 Configuration:
 - `VMT_VISION_MODEL`: installed local Ollama vision-capable model name; required
   when no vision engine is injected.
+- `VMT_ENABLE_SPEECH=1`: enables the local Faster Whisper adapter (off by default).
+- `VMT_SPEECH_MODEL_SIZE`: Faster Whisper model size (default `small`).
+- `VMT_SPEECH_DEVICE` and `VMT_SPEECH_COMPUTE_TYPE`: default `cpu` and `int8`;
+  install the optional `requirements-speech.txt` dependency.
 - `VMT_MAX_IMAGE_BYTES`: image limit (default 20 MiB).
 - `VMT_MAX_AUDIO_BYTES`: audio limit (default 50 MiB).
 - `VMT_MAX_OCR_BYTES`: OCR upload limit (default 50 MiB).
