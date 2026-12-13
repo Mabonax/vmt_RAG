@@ -54,3 +54,36 @@ class ToolRegistryTests(unittest.TestCase):
             executor = ToolExecutor(registry, ToolAuditLog(Path(folder) / "audit.sqlite3"))
             with self.assertRaises(PermissionError):
                 executor.execute("change_setting", {}, principal="admin", request_id="req")
+
+
+class BuiltinToolTests(unittest.TestCase):
+    def test_calculator_accepts_arithmetic_and_rejects_code(self):
+        from vmt_intelligence.tools.builtin import calculate
+        self.assertEqual(calculate("(12 + 8) * 2")["result"], 40)
+        with self.assertRaises(ValueError):
+            calculate("__import__('os').system('id')")
+        with self.assertRaises(ValueError):
+            calculate("2 ** 100")
+
+    def test_unit_conversion_and_dimension_validation(self):
+        from vmt_intelligence.tools.builtin import convert_units
+        self.assertAlmostEqual(convert_units(100, "km", "m")["result"], 100000)
+        self.assertAlmostEqual(convert_units(32, "f", "c")["result"], 0)
+        with self.assertRaises(ValueError):
+            convert_units(1, "km", "kg")
+
+    def test_weather_uses_fixed_provider_hosts_and_normalizes_result(self):
+        from unittest.mock import patch
+        from vmt_intelligence.tools.builtin import get_weather
+        responses = [
+            {"results": [{"name": "Johannesburg", "country": "South Africa",
+                          "latitude": -26.2, "longitude": 28.0, "timezone": "Africa/Johannesburg"}]},
+            {"current": {"temperature_2m": 22}, "current_units": {"temperature_2m": "°C"}},
+        ]
+        with patch("vmt_intelligence.tools.builtin._get_json", side_effect=responses) as mocked:
+            result = get_weather("Johannesburg")
+        self.assertEqual(result["current"]["temperature_2m"], 22)
+        self.assertTrue(mocked.call_args_list[0].args[0].startswith(
+            "https://geocoding-api.open-meteo.com/"))
+        self.assertTrue(mocked.call_args_list[1].args[0].startswith(
+            "https://api.open-meteo.com/"))
