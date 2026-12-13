@@ -116,7 +116,7 @@ class ApiSecurityTests(unittest.TestCase):
             self.assertEqual(denied.status_code, 401)
             response = client.post("/v1/documents", headers={"Authorization":"Bearer admin-token"},
                 files={"file": ("policy.txt", b"Retention is seven years.", "text/plain")},
-                data={"classification":"confidential", "description":"Records policy"})
+                data={"classification":"confidential", "description":"Records policy", "owner":"POA Records Office"})
             self.assertEqual(response.status_code, 202)
             body = response.json()
             self.assertEqual(body["status"], "queued")
