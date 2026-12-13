@@ -40,6 +40,8 @@ supporting evidence for consequential decisions.
 - `VMT_CHAT_MODEL`: local Ollama chat model (default `gemma4:12b`).
 - `VMT_OLLAMA_URL`: Ollama URL (default `http://127.0.0.1:11434`).
 - `VMT_AGENT_MODEL_TIMEOUT`: model request timeout in seconds (default 180).
+- `VMT_AGENT_KEEP_ALIVE`: Ollama model retention between tool rounds (default `5m`).
+- `VMT_AGENT_CONTEXT` and `VMT_AGENT_MAX_OUTPUT`: context and output-token budgets (defaults 8192 and 1200).
 - `VMT_TOOL_AUDIT_DB`: SQLite audit database path (default
   `.rag_index/tool_audit.sqlite3`).
 
