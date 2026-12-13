@@ -145,3 +145,17 @@ local backends. Faster Whisper may download its selected model on first use; pro
 - This endpoint analyses visual frames only. It does not extract or transcribe
   the video's audio track. The response explicitly marks audio analysis as
   `not_configured`.
+
+
+### Local text-to-speech
+
+- `POST /v1/voice/synthesize`: authenticated JSON request
+  `{"text":"Hello from VMT Intelligence."}`; returns a WAV audio attachment.
+- Install the optional `requirements-voice.txt` dependency and provision a Piper
+  ONNX voice model and its matching config file locally.
+- Set `VMT_ENABLE_VOICE=1` and `VMT_PIPER_MODEL=/path/to/voice.onnx`.
+  Optionally set `VMT_PIPER_CONFIG` and `VMT_PIPER_USE_CUDA=1`.
+- Voice model loading is lazy. The API does not download voice models.
+- `VMT_MAX_TTS_CHARS` defaults to 20,000 and
+  `VMT_MAX_TTS_OUTPUT_BYTES` defaults to 50 MB.
+- Generated WAV files are temporary and removed after the response is sent.
