@@ -6,6 +6,7 @@ import io
 import json
 import numpy as np
 import rag
+from vmt_intelligence.engines import rag as engine_rag
 
 
 class FakeOllama:
@@ -116,6 +117,38 @@ class RAGTests(unittest.TestCase):
         pdf.add_blank_page(width=100, height=100)
         pdf.write(self.docs / "scan.pdf")
         self.assertEqual(rag.extract(self.docs / "scan.pdf", self.docs), [])
+
+    def test_html_json_and_xml_ingestion(self):
+        (self.docs / "brief.html").write_text(
+            "<html><head><title>Ignore title</title><script>secret()</script></head>"
+            "<body><h1>Project Moya</h1><p>Budget R125,000.</p>"
+            "<style>.hidden{display:none}</style></body></html>",
+            encoding="utf-8",
+        )
+        (self.docs / "data.json").write_text(
+            '{"project":"Moya","budget":"R125,000"}', encoding="utf-8"
+        )
+        (self.docs / "policy.xml").write_text(
+            "<policy><name>Records Policy</name><retention>7 years</retention></policy>",
+            encoding="utf-8",
+        )
+        html = rag.extract(self.docs / "brief.html", self.docs)[0].text
+        self.assertIn("Project Moya", html)
+        self.assertIn("Budget R125,000", html)
+        self.assertNotIn("secret()", html)
+        self.assertNotIn(".hidden", html)
+        json_text = rag.extract(self.docs / "data.json", self.docs)[0].text
+        self.assertIn('"budget": "R125,000"', json_text)
+        xml_text = rag.extract(self.docs / "policy.xml", self.docs)[0].text
+        self.assertIn("Records Policy", xml_text)
+        self.assertIn("7 years", xml_text)
+
+    def test_oversized_document_is_rejected_without_indexing(self):
+        self.write("oversized.txt", "this content is larger than the configured test limit")
+        with patch.object(engine_rag, "MAX_DOCUMENT_BYTES", 8):
+            counts = self.index.refresh(self.models)
+        self.assertEqual(counts["failed"], 1)
+        self.assertEqual(self.index.load()[0], [])
 
     def test_stream_adapter(self):
         with patch.object(rag.Ollama, "stream_chat", return_value=iter(["Hello", " world"])):

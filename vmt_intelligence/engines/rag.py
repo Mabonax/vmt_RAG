@@ -11,6 +11,8 @@ import re
 import sqlite3
 import sys
 import time
+from html.parser import HTMLParser
+import xml.etree.ElementTree as ET
 
 import numpy as np
 
@@ -22,7 +24,7 @@ EMBED_MODEL = "nomic-embed-text:latest"
 CHAT_MODEL = "gemma4:12b"
 QUERY_MODEL = "qwen3.5:4b"
 REASONING_MODEL = "deepseek-r1-local:7b"
-SUPPORTED = {".txt", ".md", ".csv", ".pdf", ".docx"}
+SUPPORTED = {".txt", ".md", ".csv", ".pdf", ".docx", ".html", ".htm", ".json", ".xml"}
 INDEX_VERSION = 3
 CHUNK_WORDS = 220
 OVERLAP = 40
@@ -30,6 +32,7 @@ BATCH = 16
 CANDIDATES = 25
 TOP_K = 5
 MAX_HISTORY = 4
+MAX_DOCUMENT_BYTES = 100 * 1024 * 1024
 
 
 
@@ -73,6 +76,26 @@ class Chunk:
     text: str
 
 
+class _HTMLTextExtractor(HTMLParser):
+    """Extract visible HTML text while ignoring executable and hidden content."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self._blocked_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() in {"script", "style", "noscript", "template"}:
+            self._blocked_depth += 1
+
+    def handle_endtag(self, tag):
+        if tag.lower() in {"script", "style", "noscript", "template"} and self._blocked_depth:
+            self._blocked_depth -= 1
+
+    def handle_data(self, data):
+        if not self._blocked_depth and data.strip():
+            self.parts.append(data.strip())
+
+
 def sections(path):
     """Yield physical PDF pages or text sections for other file types."""
     ext = path.suffix.lower()
@@ -94,6 +117,17 @@ def sections(path):
             else:
                 parts.append(item.text)
         yield None, "\n\n".join(parts)
+    elif ext in {".html", ".htm"}:
+        parser = _HTMLTextExtractor()
+        parser.feed(path.read_text(encoding="utf-8-sig", errors="replace"))
+        parser.close()
+        yield None, "\n".join(parser.parts)
+    elif ext == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        yield None, json.dumps(payload, ensure_ascii=False, indent=2)
+    elif ext == ".xml":
+        root = ET.parse(path).getroot()
+        yield None, "\n".join(part.strip() for part in root.itertext() if part.strip())
     else:
         try:
             yield None, path.read_text(encoding="utf-8-sig")
@@ -178,6 +212,11 @@ class Index:
                 counts["removed"] += 1
             for name, path in files.items():
                 try:
+                    size = path.stat().st_size
+                    if size > MAX_DOCUMENT_BYTES:
+                        raise ValueError(
+                            f"Document exceeds the {MAX_DOCUMENT_BYTES // (1024 * 1024)} MiB ingestion limit."
+                        )
                     digest = fingerprint(path)
                     if digest == old.get(name):
                         counts["unchanged"] += 1

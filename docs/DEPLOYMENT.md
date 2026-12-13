@@ -50,7 +50,7 @@ PowerShell:
 
 ## Operations
 
-- Source documents are mounted read-only; index data lives in the named
+- The core indexer accepts TXT, Markdown, CSV, PDF, DOCX, HTML, JSON and XML. Files larger than 100 MiB are rejected by the indexer.\n- Source documents are mounted read-only; index data lives in the named
   `vmt-index` Docker volume.
 - Back up source documents and the index volume together. Test restore to a
   clean host before relying on backups.

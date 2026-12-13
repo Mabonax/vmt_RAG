@@ -37,7 +37,10 @@ uv run rag.py
 
 Ensure Ollama is already running before starting RAG. Pull the embedding and
 answer models only if missing. Put documents in `documents/`, then run
-`/refresh` after adding or changing files.
+`/refresh` after adding or changing files. Supported ingestion formats are
+TXT, Markdown, CSV, PDF, DOCX, HTML, JSON and XML. Each source file is limited
+to 100 MiB by the core indexer; oversized or unreadable files are reported as
+failed and are not indexed.
 
 ## API setup
 
