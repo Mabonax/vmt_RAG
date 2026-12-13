@@ -620,11 +620,11 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             VIDEO_EXTENSIONS if selected_type == "video" else AUDIO_EXTENSIONS - VIDEO_EXTENSIONS
         )
         path, size = await stage_media(file, allowed, limits[selected_type])
-        with path.open("rb") as source_file:
-            source_sha256 = hashlib.file_digest(source_file, "sha256").hexdigest()
         audio_path = Path(os.getenv("VMT_MEDIA_TEMP", ".rag_index/media-tmp")).resolve() / f"{uuid4().hex}.wav"
         destination = None
         try:
+            with path.open("rb") as source_file:
+                source_sha256 = hashlib.file_digest(source_file, "sha256").hexdigest()
             if selected_type == "audio":
                 result = await run_in_threadpool(
                     run_media_locked, get_speech_engine().transcribe, path, language
