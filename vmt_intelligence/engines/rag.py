@@ -139,8 +139,13 @@ class Index:
         self.root, self.client = root.resolve(), client
         self.embedding_model = getattr(client, "embedding_model", EMBED_MODEL)
         location.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(location)
+        # FastAPI's synchronous endpoints may run on different worker threads.
+        # The API serializes all engine/index operations with its service lock.
+        self.db = sqlite3.connect(location, timeout=30, check_same_thread=False)
         self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.execute("PRAGMA busy_timeout=30000")
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE IF NOT EXISTS files(source TEXT PRIMARY KEY, digest TEXT NOT NULL);

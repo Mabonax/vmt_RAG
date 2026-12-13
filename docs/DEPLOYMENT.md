@@ -30,6 +30,8 @@ firewall policy, secrets manager or host security review.
     docker compose -f compose.yaml ps
     docker compose -f compose.yaml logs --tail=100 vmt-intelligence
 
+Interactive API documentation is disabled by default. Enable `VMT_API_DOCS=1` only for trusted development environments.
+
 The API is published only on host loopback at port 8765. Put a TLS reverse
 proxy in front if remote access is needed. Configure that proxy to validate
 identity and apply per-user rate limits; the application's simple in-process
