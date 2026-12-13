@@ -6,10 +6,9 @@ from typing import Any
 
 
 def _stamp(value: Any) -> str:
-    seconds = max(0.0, float(value or 0))
-    whole = int(seconds)
-    millis = int(round((seconds - whole) * 1000))
-    minutes, seconds_part = divmod(whole, 60)
+    total_millis = max(0, int(round(float(value or 0) * 1000)))
+    whole_seconds, millis = divmod(total_millis, 1000)
+    minutes, seconds_part = divmod(whole_seconds, 60)
     hours, minutes = divmod(minutes, 60)
     if hours:
         return f"{hours:02d}:{minutes:02d}:{seconds_part:02d}.{millis:03d}"
