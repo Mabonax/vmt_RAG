@@ -15,6 +15,11 @@ def _stamp(value: Any) -> str:
     return f"{minutes:02d}:{seconds_part:02d}.{millis:03d}"
 
 
+def _safe_filename(value: str) -> str:
+    return "".join(" " if char in "\\r\\n\\t" else char
+                   for char in value if char.isprintable()).strip()[:240]
+
+
 def render_media_evidence(*, media_type: str, source_filename: str,
                           source_sha256: str, source_size_bytes: int,
                           result: Any, processed_at: str | None = None) -> str:
@@ -29,7 +34,7 @@ def render_media_evidence(*, media_type: str, source_filename: str,
     lines = [
         "# Multimodal Evidence Record", "",
         "## Source provenance", "",
-        f"- Original filename: {source_filename}",
+        f"- Original filename: {_safe_filename(source_filename)}",
         f"- Media type: {media_type}",
         f"- Original size (bytes): {int(source_size_bytes)}",
         f"- Original SHA-256: {source_sha256}",
