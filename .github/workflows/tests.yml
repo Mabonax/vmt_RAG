@@ -1,4 +1,4 @@
-name: Python tests
+name: Python tests and container build
 
 on:
   push:
@@ -23,6 +23,8 @@ jobs:
       - name: Install project dependencies
         run: uv sync --frozen
       - name: Install API test dependencies
-        run: uv pip install -r requirements-api.txt httpx
+        run: uv pip install -r requirements-api.txt
       - name: Run unit tests
         run: uv run python -m unittest discover -s tests -v
+      - name: Build production container
+        run: docker build --pull -t vmt-intelligence:ci .
