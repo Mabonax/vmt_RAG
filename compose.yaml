@@ -12,12 +12,15 @@ services:
       VMT_API_ADMIN_TOKEN: ${VMT_API_ADMIN_TOKEN:?Set VMT_API_ADMIN_TOKEN in the deployment environment}
       VMT_CHAT_MODEL: ${VMT_CHAT_MODEL:-gemma4:12b}
       VMT_DOCUMENTS: /data/documents
+      VMT_ARCHIVE: /data/archive
+      VMT_DOCUMENTS_DB: /data/index/documents.sqlite3
       VMT_INDEX: /data/index/index.sqlite3
       VMT_API_DOCS: "0"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - ./documents:/data/documents:ro
+      - ./documents:/data/documents
+      - ./document-archive:/data/archive
       - vmt-index:/data/index
     read_only: true
     tmpfs:

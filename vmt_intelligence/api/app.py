@@ -11,18 +11,22 @@ import hmac
 import json
 import os
 from pathlib import Path
+import hashlib
+import re
 from threading import RLock
 from time import monotonic
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from vmt_intelligence.engines.rag import RAGEngine, SYSTEM, citation_ids, context_for
 from vmt_intelligence.models.model_router import ModelRouter
 from vmt_intelligence.models.ollama_client import OllamaError
+from vmt_intelligence.documents.lifecycle import DocumentStore, DocumentWorker
+from vmt_intelligence.engines.rag import MAX_DOCUMENT_BYTES, SUPPORTED
 
 
 class QueryRequest(BaseModel):
@@ -59,10 +63,28 @@ class RefreshRequest(BaseModel):
 def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                api_token: str | None = None, admin_token: str | None = None,
                allow_unauthenticated: bool = False,
-               rate_limit: int | None = None) -> FastAPI:
+               rate_limit: int | None = None, background_worker: bool | None = None,
+               document_store: DocumentStore | None = None) -> FastAPI:
     """Create an API. Unauthenticated access is opt-in for isolated tests only."""
+    documents_root = document_store.documents_root if document_store else Path(os.getenv("VMT_DOCUMENTS", "documents")).resolve()
+    archive_root = document_store.archive_root if document_store else Path(os.getenv("VMT_ARCHIVE", "document-archive")).resolve()
+    metadata_db = Path(os.getenv("VMT_DOCUMENTS_DB", ".rag_index/documents.sqlite3"))
+    store = document_store or DocumentStore(metadata_db, documents_root, archive_root)
+    worker_enabled = background_worker if background_worker is not None else engine is None
+    worker = None
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        if worker_enabled and worker is not None:
+            worker.start()
+        try:
+            yield
+        finally:
+            if worker is not None:
+                worker.stop()
+
     app = FastAPI(
-        title="VMT Intelligence API", version="0.2.0",
+        title="VMT Intelligence API", version="0.3.0", lifespan=lifespan,
         description="Local document retrieval and evidence-grounded question answering.",
         docs_url="/docs" if os.getenv("VMT_API_DOCS", "0") == "1" else None,
         redoc_url=None,
@@ -117,12 +139,14 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             with service_lock:
                 if service is None:
                     service = RAGEngine(
-                        Path(os.getenv("VMT_DOCUMENTS", "documents")),
+                        documents_root,
                         Path(os.getenv("VMT_INDEX", ".rag_index/index.sqlite3")),
                     )
                     service.refresh()
                     service.load()
         return service
+
+    worker = DocumentWorker(store, get_engine, service_lock)
 
     @app.middleware("http")
     async def request_metadata(request: Request, call_next):
@@ -229,6 +253,108 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             ],
             "citation_ids_valid": cited.issubset(set(range(1, len(sources) + 1))),
         }
+
+    @app.post("/v1/documents", status_code=202, dependencies=[Depends(authorize_admin)])
+    async def upload_document(file: UploadFile = File(...),
+                              classification: str = Form("internal"),
+                              description: str = Form("")):
+        raw_name = (file.filename or "").replace("\\", "/").split("/")[-1]
+        filename = re.sub(r"[^A-Za-z0-9._ -]", "_", raw_name).strip(" .")[:160]
+        if not filename or filename in {".", ".."}:
+            raise HTTPException(status_code=400, detail="A valid filename is required.")
+        if Path(filename).suffix.lower() not in SUPPORTED:
+            raise HTTPException(status_code=415, detail="Unsupported document format.")
+        if classification not in {"public", "internal", "confidential", "restricted"}:
+            raise HTTPException(status_code=422, detail="Invalid document classification.")
+        if len(description) > 1000:
+            raise HTTPException(status_code=422, detail="Description is too long.")
+        staging = documents_root / ".staging"
+        staging.mkdir(parents=True, exist_ok=True)
+        temporary = staging / f"{uuid4().hex}.upload"
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with temporary.open("xb") as output:
+                while True:
+                    block = await file.read(1024 * 1024)
+                    if not block:
+                        break
+                    size += len(block)
+                    if size > MAX_DOCUMENT_BYTES:
+                        raise HTTPException(status_code=413, detail="Document exceeds the 100 MiB upload limit.")
+                    digest.update(block)
+                    output.write(block)
+            document_id = uuid4().hex
+            relative_path = f"{document_id}/{filename}"
+            destination = documents_root / relative_path
+            destination.parent.mkdir(parents=True, exist_ok=False)
+            os.replace(temporary, destination)
+            try:
+                document = store.create_document(
+                    document_id=document_id, filename=filename,
+                    relative_path=relative_path, storage_path=destination,
+                    content_type=(file.content_type or "application/octet-stream")[:255],
+                    size_bytes=size, sha256=digest.hexdigest(),
+                    classification=classification, description=description.strip())
+            except Exception:
+                destination.unlink(missing_ok=True)
+                destination.parent.rmdir()
+                raise
+        except HTTPException:
+            temporary.unlink(missing_ok=True)
+            raise
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail="Document could not be stored.")
+        finally:
+            await file.close()
+        return document
+
+    @app.get("/v1/documents", dependencies=[Depends(authorize)])
+    def list_documents(status: str | None = None, limit: int = 50, offset: int = 0):
+        if status and status not in {"queued", "processing", "indexed", "failed", "archived"}:
+            raise HTTPException(status_code=422, detail="Invalid document status.")
+        if not 1 <= limit <= 100 or offset < 0:
+            raise HTTPException(status_code=422, detail="Invalid pagination values.")
+        return {"documents": store.list_documents(status=status, limit=limit, offset=offset),
+                "limit": limit, "offset": offset}
+
+    @app.get("/v1/documents/jobs", dependencies=[Depends(authorize_admin)])
+    def list_ingestion_jobs(limit: int = 50):
+        if not 1 <= limit <= 100:
+            raise HTTPException(status_code=422, detail="Invalid pagination values.")
+        return {"jobs": store.list_jobs(limit=limit)}
+
+    @app.get("/v1/documents/{document_id}", dependencies=[Depends(authorize)])
+    def get_document(document_id: str):
+        document = store.get_document(document_id)
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return document
+
+    @app.post("/v1/documents/{document_id}/retry", dependencies=[Depends(authorize_admin)])
+    def retry_document(document_id: str):
+        try:
+            document = store.retry_document(document_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return document
+
+    @app.post("/v1/documents/{document_id}/archive", dependencies=[Depends(authorize_admin)])
+    def archive_document(document_id: str):
+        try:
+            document = store.archive_document(document_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        current = get_engine()
+        with service_lock:
+            current.refresh()
+            current.load()
+        return document
 
     @app.post("/v1/documents/refresh", dependencies=[Depends(authorize_admin)])
     def refresh(payload: RefreshRequest):

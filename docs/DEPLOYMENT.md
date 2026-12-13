@@ -50,7 +50,8 @@ PowerShell:
 
 ## Operations
 
-- The core indexer accepts TXT, Markdown, CSV, PDF, DOCX, HTML, JSON and XML. Files larger than 100 MiB are rejected by the indexer.\n- Source documents are mounted read-only; index data lives in the named
+- The core indexer accepts TXT, Markdown, CSV, PDF, DOCX, HTML, JSON and XML. Files larger than 100 MiB are rejected by the indexer.
+- The authenticated upload API writes to the document mount and archives to a separate mount. The durable job queue is stored with the SQLite metadata database. A single-host worker runs by default for the module-level API app.\n- Source documents are mounted read-only; index data lives in the named
   `vmt-index` Docker volume.
 - Back up source documents and the index volume together. Test restore to a
   clean host before relying on backups.

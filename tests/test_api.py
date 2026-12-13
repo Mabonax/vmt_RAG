@@ -102,6 +102,56 @@ class ApiSecurityTests(unittest.TestCase):
         response = client.get("/ready", headers={"Authorization":"Bearer secret"})
         self.assertEqual(response.status_code, 503)
 
+    def test_document_upload_is_admin_only_and_queued(self):
+        import tempfile
+        from pathlib import Path
+        from vmt_intelligence.documents.lifecycle import DocumentStore
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = DocumentStore(root / "metadata.sqlite3", root / "documents", root / "archive")
+            client = TestClient(create_app(engine=FakeEngine(), api_token="user-token",
+                admin_token="admin-token", background_worker=False, document_store=store))
+            denied = client.post("/v1/documents", headers={"Authorization":"Bearer user-token"},
+                files={"file": ("policy.txt", b"Retention is seven years.", "text/plain")})
+            self.assertEqual(denied.status_code, 401)
+            response = client.post("/v1/documents", headers={"Authorization":"Bearer admin-token"},
+                files={"file": ("policy.txt", b"Retention is seven years.", "text/plain")},
+                data={"classification":"confidential", "description":"Records policy"})
+            self.assertEqual(response.status_code, 202)
+            body = response.json()
+            self.assertEqual(body["status"], "queued")
+            self.assertEqual(body["classification"], "confidential")
+            self.assertEqual(body["size_bytes"], 25)
+            self.assertTrue((root / "documents" / body["relative_path"]).exists())
+            listed = client.get("/v1/documents", headers={"Authorization":"Bearer user-token"})
+            self.assertEqual(listed.json()["documents"][0]["id"], body["id"])
+            jobs = client.get("/v1/documents/jobs", headers={"Authorization":"Bearer admin-token"})
+            self.assertEqual(jobs.json()["jobs"][0]["status"], "queued")
+
+    def test_document_upload_rejects_unsupported_extension(self):
+        client = TestClient(create_app(engine=FakeEngine(), api_token="secret", background_worker=False))
+        response = client.post("/v1/documents", headers={"Authorization":"Bearer secret"},
+            files={"file": ("payload.exe", b"not a document", "application/octet-stream")})
+        self.assertEqual(response.status_code, 415)
+
+    def test_document_archive_removes_source_from_active_tree(self):
+        import tempfile
+        from pathlib import Path
+        from vmt_intelligence.documents.lifecycle import DocumentStore
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = DocumentStore(root / "metadata.sqlite3", root / "documents", root / "archive")
+            client = TestClient(create_app(engine=FakeEngine(), api_token="user-token",
+                admin_token="admin-token", background_worker=False, document_store=store))
+            uploaded = client.post("/v1/documents", headers={"Authorization":"Bearer admin-token"},
+                files={"file": ("policy.txt", b"Retention is seven years.", "text/plain")}).json()
+            archived = client.post(f"/v1/documents/{uploaded['id']}/archive",
+                headers={"Authorization":"Bearer admin-token"})
+            self.assertEqual(archived.status_code, 200)
+            self.assertEqual(archived.json()["status"], "archived")
+            self.assertFalse((root / "documents" / uploaded["relative_path"]).exists())
+            self.assertTrue((root / "archive" / uploaded["id"] / "policy.txt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
