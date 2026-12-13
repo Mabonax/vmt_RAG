@@ -161,5 +161,35 @@ class MultimodalApiTests(unittest.TestCase):
         self.assertTrue(capture_holder["capture"].released)
 
 
+
+    def test_voice_endpoint_returns_wav_and_cleans_generated_file(self):
+        import wave
+        from vmt_intelligence.engines.voice import VoiceEngine
+
+        class FakeVoiceBackend:
+            def synthesize(self, text, output, voice=None):
+                with wave.open(str(output), "wb") as wav_file:
+                    wav_file.setnchannels(1)
+                    wav_file.setsampwidth(2)
+                    wav_file.setframerate(22050)
+                    wav_file.writeframes(bytes(64))
+                return output
+
+        client = TestClient(create_app(api_token="multimodal-secret",
+                                       voice_engine=VoiceEngine(FakeVoiceBackend())))
+        response = client.post("/v1/voice/synthesize", headers=self.headers,
+                               json={"text": "Hello from VMT."})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["content-type"], "audio/wav")
+        self.assertTrue(response.content.startswith(b"RIFF"))
+        self.assertEqual(list(self.media_temp.glob("*")), [])
+
+    def test_voice_endpoint_is_disabled_without_backend_configuration(self):
+        client = TestClient(create_app(api_token="multimodal-secret"))
+        response = client.post("/v1/voice/synthesize", headers=self.headers,
+                               json={"text": "Hello."})
+        self.assertEqual(response.status_code, 503)
+
+
 if __name__ == "__main__":
     unittest.main()
