@@ -1,0 +1,95 @@
+"""Governed outbound MCP client for approved remote MCP servers."""
+from __future__ import annotations
+
+from contextlib import AsyncExitStack
+from typing import Any
+
+
+class MCPRemoteClient:
+    """Connect to one configured MCP server over Streamable HTTP or STDIO.
+
+    Supply a bearer token only for a server whose token has already been issued
+    by its trusted authorization server. This class does not mint credentials.
+    """
+
+    def __init__(
+        self,
+        target: str | Any,
+        *,
+        bearer_token: str | None = None,
+        timeout_seconds: float = 30.0,
+    ):
+        if isinstance(target, str) and not target.startswith(("https://", "http://127.0.0.1", "http://localhost")):
+            raise ValueError("Remote MCP URLs must use HTTPS; HTTP is allowed only for loopback.")
+        if timeout_seconds < 1 or timeout_seconds > 300:
+            raise ValueError("MCP timeout must be between 1 and 300 seconds.")
+        self.target = target
+        self.bearer_token = bearer_token
+        self.timeout_seconds = timeout_seconds
+        self._stack = AsyncExitStack()
+        self._client = None
+
+    async def __aenter__(self):
+        try:
+            from mcp import Client
+        except ImportError as exc:
+            raise RuntimeError("Install requirements-mcp.txt to enable MCP client support.") from exc
+
+        if isinstance(self.target, str) and self.bearer_token:
+            try:
+                import httpx2
+                from mcp.client.streamable_http import streamable_http_client
+            except ImportError as exc:
+                raise RuntimeError("The installed MCP SDK is missing its Streamable HTTP dependencies.") from exc
+            http_client = httpx2.AsyncClient(
+                headers={"Authorization": f"Bearer {self.bearer_token}"},
+                timeout=httpx2.Timeout(self.timeout_seconds, read=max(self.timeout_seconds, 60.0)),
+                follow_redirects=False,
+            )
+            await self._stack.enter_async_context(http_client)
+            transport = streamable_http_client(self.target, http_client=http_client)
+            self._client = await self._stack.enter_async_context(Client(transport))
+        else:
+            self._client = await self._stack.enter_async_context(Client(self.target))
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        self._client = None
+        return await self._stack.__aexit__(exc_type, exc, traceback)
+
+    def _connected(self):
+        if self._client is None:
+            raise RuntimeError("Use MCPRemoteClient inside an async with block.")
+        return self._client
+
+    async def discover(self) -> dict:
+        """Discover the remote server's tools, resources, and prompts."""
+        client = self._connected()
+        tools = await client.list_tools()
+        resources = await client.list_resources()
+        prompts = await client.list_prompts()
+        return {
+            "server_info": getattr(client, "server_info", None),
+            "protocol_version": getattr(client, "protocol_version", None),
+            "tools": tools,
+            "resources": resources,
+            "prompts": prompts,
+        }
+
+    async def call_tool(self, name: str, arguments: dict | None = None):
+        """Call one explicitly selected remote tool; callers retain approval policy."""
+        if not name or len(name) > 128:
+            raise ValueError("A valid MCP tool name is required.")
+        return await self._connected().call_tool(name, arguments or {})
+
+    async def read_resource(self, uri: str):
+        """Read one explicitly selected remote resource."""
+        if not uri or len(uri) > 2048:
+            raise ValueError("A valid MCP resource URI is required.")
+        return await self._connected().read_resource(uri)
+
+    async def get_prompt(self, name: str, arguments: dict | None = None):
+        """Render one explicitly selected remote prompt."""
+        if not name or len(name) > 128:
+            raise ValueError("A valid MCP prompt name is required.")
+        return await self._connected().get_prompt(name, arguments or {})
