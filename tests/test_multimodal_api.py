@@ -61,7 +61,7 @@ class MultimodalApiTests(unittest.TestCase):
     def test_vision_endpoint_authenticates_and_cleans_temporary_upload(self):
         vision = FakeVision()
         client = TestClient(create_app(api_token="multimodal-secret", vision_engine=vision))
-        payload = b"\\x89PNG\\r\\n\\x1a\\n" + b"fake-image-data"
+        payload = bytes.fromhex("89504e470d0a1a0a") + b"fake-image-data"
         denied = client.post("/v1/vision", files={"file": ("test.png", payload, "image/png")})
         self.assertEqual(denied.status_code, 401)
         response = client.post("/v1/vision", headers=self.headers,
@@ -84,7 +84,7 @@ class MultimodalApiTests(unittest.TestCase):
     def test_speech_endpoint_returns_segments_and_cleans_upload(self):
         speech = FakeSpeech()
         client = TestClient(create_app(api_token="multimodal-secret", speech_engine=speech))
-        wav = b"RIFF" + b"\\x00\\x00\\x00\\x00" + b"WAVE" + b"audio-data"
+        wav = b"RIFF" + bytes(4) + b"WAVE" + b"audio-data"
         response = client.post("/v1/speech/transcribe", headers=self.headers,
             files={"file": ("sample.wav", wav, "audio/wav")},
             data={"language": "en"})
@@ -95,7 +95,7 @@ class MultimodalApiTests(unittest.TestCase):
 
     def test_speech_backend_is_explicitly_required(self):
         client = TestClient(create_app(api_token="multimodal-secret"))
-        wav = b"RIFF" + b"\\x00\\x00\\x00\\x00" + b"WAVE" + b"audio-data"
+        wav = b"RIFF" + bytes(4) + b"WAVE" + b"audio-data"
         response = client.post("/v1/speech/transcribe", headers=self.headers,
             files={"file": ("sample.wav", wav, "audio/wav")})
         self.assertEqual(response.status_code, 503)
@@ -103,7 +103,7 @@ class MultimodalApiTests(unittest.TestCase):
     def test_ocr_endpoint_returns_page_aware_result(self):
         ocr = FakeOCR()
         client = TestClient(create_app(api_token="multimodal-secret", ocr_engine=ocr))
-        png = b"\\x89PNG\\r\\n\\x1a\\n" + b"image-data"
+        png = bytes.fromhex("89504e470d0a1a0a") + b"image-data"
         response = client.post("/v1/ocr", headers=self.headers,
             files={"file": ("scan.png", png, "image/png")})
         self.assertEqual(response.status_code, 200, response.text)
@@ -115,7 +115,7 @@ class MultimodalApiTests(unittest.TestCase):
         client = TestClient(create_app(api_token="multimodal-secret", vision_engine=FakeVision()))
         with patch.dict(os.environ, {"VMT_MAX_IMAGE_BYTES": "8"}):
             response = client.post("/v1/vision", headers=self.headers,
-                files={"file": ("large.png", b"\\x89PNG\\r\\n\\x1a\\n" + b"extra", "image/png")})
+                files={"file": ("large.png", bytes.fromhex("89504e470d0a1a0a") + b"extra", "image/png")})
         self.assertEqual(response.status_code, 413)
         self.assertEqual(list(self.media_temp.glob("*")), [])
 
