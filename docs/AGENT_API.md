@@ -92,3 +92,37 @@ Set `VMT_CHAT_MODEL` and `VMT_OLLAMA_URL` as required. This makes a real local
 inference request and verifies that the selected model emits a native tool call,
 the host executes the registered probe, and the model returns a final response.
 The script does not call external services or modify indexed documents.
+
+
+## Authenticated multimodal API
+
+The following endpoints accept one multipart upload and require the normal bearer-token
+authentication. Uploads are staged in `VMT_MEDIA_TEMP` (default
+`.rag_index/media-tmp`) and removed after processing; they are not automatically
+added to the document knowledge base.
+
+- `POST /v1/vision`: multipart fields `file` (PNG, JPEG, WEBP, GIF or BMP) and
+  optional `question`. Uses the configured local Ollama vision model.
+- `POST /v1/speech/transcribe`: multipart fields `file` (WAV, MP3, M4A, FLAC,
+  OGG/Opus, WebM or MP4) and optional language code. Requires an injected
+  `SpeechEngine` with a configured backend; no speech model is silently downloaded.
+- `POST /v1/ocr`: multipart `file` (supported image or PDF). Images use the
+  configured vision model as an OCR backend by default. PDFs preserve native page
+  text; scanned pages require an injected `OCREngine` with both a renderer and
+  OCR backend.
+
+Configuration:
+- `VMT_VISION_MODEL`: installed local Ollama vision-capable model name; required
+  when no vision engine is injected.
+- `VMT_MAX_IMAGE_BYTES`: image limit (default 20 MiB).
+- `VMT_MAX_AUDIO_BYTES`: audio limit (default 50 MiB).
+- `VMT_MAX_OCR_BYTES`: OCR upload limit (default 50 MiB).
+- `VMT_MEDIA_TEMP`: temporary upload directory.
+
+The API validates filename extensions and basic media signatures, streams uploads
+to disk in bounded chunks, serializes inference through the shared model lock and
+removes temporary files on success or failure. These are synchronous inference
+operations exposed through HTTP; asynchronous job queues, progress reporting,
+speaker diarization, audio extraction from video and automatic PDF page rendering
+are not part of this API foundation. The host must supply and validate compatible
+local backends.
