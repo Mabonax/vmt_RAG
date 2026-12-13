@@ -164,8 +164,9 @@ class ToolExecutor:
                 result = future.result(timeout=spec.timeout_seconds)
             except FutureTimeout:
                 future.cancel()
+                future.add_done_callback(lambda _future: self._slots.release())
                 raise TimeoutError("Tool execution exceeded its time limit.")
-            finally:
+            else:
                 self._slots.release()
             encoded = json.dumps(result, ensure_ascii=False, default=str)
             if len(encoded) > spec.max_result_chars:
