@@ -68,3 +68,6 @@ validated annotation process. Do not present these metrics as automatic proof
 of correctness, completeness, legal compliance or factual truth. Use a
 representative, permission-safe gold dataset and preserve the original source
 versions used for review.
+
+For optional model-assisted semantic scoring and human-label calibration, see
+[Semantic answer evaluation](SEMANTIC_ANSWER_EVALUATION.md).
