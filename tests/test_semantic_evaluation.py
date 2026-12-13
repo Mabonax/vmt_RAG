@@ -1,5 +1,9 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
+
+from vmt_intelligence.engines.answer_evaluation import load_answer_cases
 
 from vmt_intelligence.engines.answer_evaluation import AnswerCase, AnswerClaim
 from vmt_intelligence.engines.semantic_evaluation import (
@@ -68,6 +72,24 @@ class SemanticEvaluationTests(unittest.TestCase):
         result = judge.judge("A claim", [])
         self.assertEqual(result["label"], "uncertain")
         self.assertEqual(client.calls, [])
+
+    def test_empty_evidence_text_is_not_sent_to_model(self):
+        case = AnswerCase(
+            question="Q", answer="A",
+            sources=({"citation_id": 1, "source": "x", "evidence": ""},),
+            claims=(AnswerClaim("A", True, (1,), "uncertain"),),
+        )
+        client = FakeOllama("")
+        report = evaluate_semantic_support([case], OllamaSemanticJudge(client, "judge-model"))
+        self.assertEqual(report["results"][0]["predicted"], "uncertain")
+        self.assertEqual(client.calls, [])
+
+    def test_curated_dataset_loads_and_preserves_evidence(self):
+        cases = load_answer_cases("eval/answer_quality_smoke.jsonl")
+        self.assertEqual(len(cases), 8)
+        self.assertEqual(cases[0].sources[0]["evidence"], "The scheduled day is Tuesday.")
+        self.assertEqual({case.claims[0].support for case in cases},
+                         {"supported", "unsupported", "contradicted", "uncertain"})
 
     def test_ollama_judge_parses_strict_json_and_uses_zero_temperature(self):
         client = FakeOllama(json.dumps({
