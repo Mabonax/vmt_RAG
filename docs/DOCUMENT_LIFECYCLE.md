@@ -7,10 +7,29 @@ directory. The registry stores filename, relative path, media type, byte size,
 SHA-256 checksum, owner label, classification label, description, current
 version, timestamps and lifecycle status.
 
-Owner and classification are descriptive metadata in this release. They are
-not identity claims or authorization rules. All document listing currently
-uses the shared authenticated API principal. Per-user ownership enforcement
-and tenant isolation require the later identity/ACL phase.
+Owner and classification are descriptive metadata; they are not authorization
+identities. Read access is granted separately through document ACL records.
+API bearer tokens are mapped to principal IDs using `VMT_API_PRINCIPALS`, a
+JSON object whose keys are secrets and values are stable principal IDs. The
+legacy single-token configuration maps `VMT_API_TOKEN` to the `default`
+principal when no mapping is supplied. Do not
+send a principal ID in a caller-controlled header.
+
+The retrieval API resolves the bearer token to a principal, loads only that
+principal's ACL-granted documents in the `indexed` state, and passes those
+source paths into the retriever. Semantic ranking and BM25 ranking both run
+only over this filtered subset. An empty permission set returns no passages.
+This filtering occurs before evidence is assembled or sent to the language
+model. Document metadata and version history are also filtered by ACL.
+
+Only documents created in the managed registry are eligible for API retrieval. Files placed manually in the filesystem ingestion directory remain available to the local CLI, but are deliberately excluded from authenticated API retrieval until registered and granted. This prevents unowned files from bypassing the ACL.
+
+The document status is part of the retrieval gate. New uploads, version
+replacements, processing documents, failed documents and archived documents
+are excluded immediately. A version becomes searchable again only after the
+worker has refreshed the index and marked the new version indexed. Archiving
+revokes retrieval eligibility before index refresh, so stale passages cannot
+be returned during the refresh window.
 
 ## Version history
 
@@ -59,11 +78,12 @@ require the administrative token.
 - `GET /v1/documents/{id}`: one document record.
 - `GET /v1/documents/{id}/versions`: version history.
 - `POST /v1/documents/{id}/versions`: multipart `file`, new version.
+- `GET /v1/documents/{id}/acl` and `PUT /v1/documents/{id}/acl`: administrative ACL management.
 - `GET /v1/documents/jobs`: administrative job queue view.
 - `POST /v1/documents/{id}/retry`: retry a failed document.
 - `POST /v1/documents/{id}/archive`: archive the current document and refresh the index.
 - `POST /v1/documents/refresh`: manual full index refresh.
 
-Uploads are streamed in 1 MiB blocks, hashed during transfer and capped at
+Uploads accept an `allowed_principals` comma-separated field (default `default`). ACL changes require the administrative token. API tokens map to principals via `VMT_API_PRINCIPALS`, for example `{\"token-a-long-secret\":\"records-team\",\"another-long-secret\":\"finance-team\"}`. Uploads are streamed in 1 MiB blocks, hashed during transfer and capped at
 100 MiB. Supported formats are TXT, Markdown, CSV, PDF, DOCX, HTML, JSON and
 XML. File extensions are checked; parsers still validate the actual content.

@@ -76,6 +76,30 @@ class DocumentStoreTests(unittest.TestCase):
         self.assertTrue((self.archive / "doc-001" / "versions" / "v1" / "policy.txt").exists())
         self.assertEqual(self.store.archive_document(doc["id"])["status"], "archived")
 
+    def test_acl_is_fail_closed_until_indexed_and_revoked_on_version_change(self):
+        doc = self.create()
+        self.assertEqual(self.store.accessible_sources("default"), set())
+        self.assertEqual(self.store.accessible_sources("other"), set())
+        job = self.store.claim_job()
+        self.store.complete_job(job["id"], doc["id"])
+        self.assertEqual(self.store.accessible_sources("default"), {"doc-001/policy.txt"})
+        self.assertEqual(self.store.accessible_sources("other"), set())
+        self.store.set_document_acl(doc["id"], ["other"])
+        self.assertEqual(self.store.accessible_sources("default"), set())
+        self.assertEqual(self.store.accessible_sources("other"), {"doc-001/policy.txt"})
+        staged = self.documents / ".staging" / "replacement.upload"
+        staged.parent.mkdir(parents=True)
+        staged.write_text("Replacement content.", encoding="utf-8")
+        self.store.add_version(doc["id"], staged, content_type="text/plain",
+                               size_bytes=20, sha256="c" * 64)
+        # Old passages are immediately excluded while the new version is queued.
+        self.assertEqual(self.store.accessible_sources("other"), set())
+        job = self.store.claim_job()
+        self.store.complete_job(job["id"], doc["id"])
+        self.assertEqual(self.store.accessible_sources("other"), {"doc-001/policy.txt"})
+        self.store.archive_document(doc["id"])
+        self.assertEqual(self.store.accessible_sources("other"), set())
+
     def test_list_supports_status_filter_and_pagination(self):
         self.create()
         self.assertEqual(len(self.store.list_documents(status="queued", limit=1)), 1)

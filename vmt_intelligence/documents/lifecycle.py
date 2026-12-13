@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -78,6 +77,15 @@ class DocumentStore:
                     created_at TEXT NOT NULL,
                     PRIMARY KEY(document_id, version)
                 );
+                CREATE TABLE IF NOT EXISTS document_acl (
+                    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    principal TEXT NOT NULL,
+                    permission TEXT NOT NULL CHECK(permission IN ('read')),
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY(document_id, principal)
+                );
+                CREATE INDEX IF NOT EXISTS document_acl_principal_idx
+                    ON document_acl(principal, document_id);
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(documents)")}
             if "owner" not in columns:
@@ -112,7 +120,8 @@ class DocumentStore:
     def create_document(self, *, document_id: str, filename: str, relative_path: str,
                         storage_path: Path, content_type: str, size_bytes: int,
                         sha256: str, classification: str, description: str,
-                        owner: str = "system", max_attempts: int = 3):
+                        owner: str = "system", principals: tuple[str, ...] = ("default",),
+                        max_attempts: int = 3):
         now = utc_now()
         job_id = uuid4().hex
         with self._connect() as db:
@@ -135,6 +144,11 @@ class DocumentStore:
                 (document_id, version, filename, storage_path, content_type, size_bytes, sha256, created_at)
                 VALUES (?, 1, ?, ?, ?, ?, ?, ?)""",
                 (document_id, filename, str(storage_path), content_type, size_bytes, sha256, now),
+            )
+            db.executemany(
+                """INSERT INTO document_acl(document_id, principal, permission, created_at)
+                   VALUES (?, ?, 'read', ?)""",
+                [(document_id, principal, now) for principal in sorted(set(principals))],
             )
         return self.get_document(document_id)
 
@@ -233,12 +247,60 @@ class DocumentStore:
                              (document_id,)).fetchone()
         return Path(row["storage_path"]) if row else None
 
-    def list_documents(self, *, status: str | None = None, limit: int = 50, offset: int = 0):
+    def can_read_document(self, document_id: str, principal: str) -> bool:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT 1 FROM document_acl WHERE document_id=? AND principal=? AND permission='read'",
+                (document_id, principal),
+            ).fetchone()
+        return row is not None
+
+    def accessible_sources(self, principal: str) -> set[str]:
+        """Only indexed document paths with an explicit read grant are searchable."""
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT d.relative_path FROM documents d
+                   JOIN document_acl a ON a.document_id=d.id
+                   WHERE a.principal=? AND a.permission='read' AND d.status='indexed'""",
+                (principal,),
+            ).fetchall()
+        return {row["relative_path"] for row in rows}
+
+    def set_document_acl(self, document_id: str, principals: list[str]):
+        now = utc_now()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            exists = db.execute("SELECT 1 FROM documents WHERE id=?", (document_id,)).fetchone()
+            if exists is None:
+                return None
+            db.execute("DELETE FROM document_acl WHERE document_id=?", (document_id,))
+            db.executemany(
+                """INSERT INTO document_acl(document_id, principal, permission, created_at)
+                   VALUES (?, ?, 'read', ?)""",
+                [(document_id, principal, now) for principal in sorted(set(principals))],
+            )
+        return self.get_document_acl(document_id)
+
+    def get_document_acl(self, document_id: str):
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT principal, permission, created_at FROM document_acl WHERE document_id=? ORDER BY principal",
+                (document_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_documents(self, *, status: str | None = None, limit: int = 50, offset: int = 0,
+                       principal: str | None = None):
         query = "SELECT * FROM documents"
-        args = []
+        conditions, args = [], []
         if status:
-            query += " WHERE status=?"
+            conditions.append("status=?")
             args.append(status)
+        if principal is not None:
+            conditions.append("id IN (SELECT document_id FROM document_acl WHERE principal=? AND permission='read')")
+            args.append(principal)
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
         query += " ORDER BY created_at DESC, id LIMIT ? OFFSET ?"
         args.extend((limit, offset))
         with self._connect() as db:

@@ -9,7 +9,9 @@ uses Ollama; optional integrations are installed separately.
 The repository is an actively developed foundation, not a certified production
 service. The API has bearer-token protection, separate administrative routes,
 readiness checks, a durable document registry and ingestion queue, version
-history, archive lifecycle operations and a single-host background worker.
+history, archive lifecycle operations, per-document read ACLs and a single-host
+background worker. Retrieval applies ACL filtering before ranking and before any
+passage can enter the model context.
 Production deployment still requires environment-specific security review,
 TLS/reverse proxy, backups, monitoring, identity/ACL integration and real-model
 acceptance tests.
@@ -47,6 +49,8 @@ $env:VMT_ARCHIVE = "document-archive"
 $env:VMT_DOCUMENTS_DB = ".rag_index/documents.sqlite3"
 $env:VMT_INDEX = ".rag_index/index.sqlite3"
 $env:VMT_CHAT_MODEL = "gemma4:12b"
+# Map each API bearer token to a stable principal ID. Keep this JSON secret.
+$env:VMT_API_PRINCIPALS = '{"long-random-token-for-records":"records-team","long-random-token-for-finance":"finance-team"}'
 uv run uvicorn vmt_intelligence.api.app:app --host 127.0.0.1 --port 8765
 ```
 
@@ -63,15 +67,14 @@ transient ingestion failures up to three attempts.
 - `GET /v1/documents/{id}`: document metadata and lifecycle state.
 - `GET /v1/documents/{id}/versions`: retained version history.
 - `POST /v1/documents/{id}/versions`: upload a new version (admin only).
+- `GET /v1/documents/{id}/acl` and `PUT /v1/documents/{id}/acl`: read grants (admin only).
 - `GET /v1/documents/jobs`: ingestion queue (admin only).
 - `POST /v1/documents/{id}/retry`: retry a failed ingestion (admin only).
 - `POST /v1/documents/{id}/archive`: archive a document and remove its active
   copy from the searchable index (admin only).
 - `POST /v1/documents/refresh`: full index refresh (admin only).
 
-Owner and classification are descriptive metadata, not access-control
-identities. This version has no end-user identity, tenant isolation or
-document-level ACL enforcement. The queue is single-host SQLite and the worker
+Owner and classification are descriptive metadata. Configure bearer-token to principal mappings with `VMT_API_PRINCIPALS`; use `allowed_principals` at upload or the admin ACL endpoint to grant read access. Retrieval filters the indexed source set before ranking and before model context assembly. Queued, processing, failed and archived documents are excluded, preventing stale-version retrieval. The current identity layer is API-token based; it is not yet integrated with an institutional SSO/user directory. Legacy single-token deployments map `VMT_API_TOKEN` to the `default` principal. Files placed manually in `documents/` are excluded from API retrieval until registered and granted. The queue is single-host SQLite and the worker
 must not be horizontally scaled.
 
 ## Optional integrations

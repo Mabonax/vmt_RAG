@@ -301,27 +301,40 @@ class Search:
         self.chunks, self.vectors, self.client = chunks, vectors, client
         self.bm25 = BM25(chunks)
 
-    def retrieve(self, queries, top=TOP_K, min_similarity=None):
+    def retrieve(self, queries, top=TOP_K, min_similarity=None, allowed_sources=None):
         if not self.chunks:
             return []
         queries = list(dict.fromkeys(q.strip() for q in queries if q.strip()))
         if not queries:
             return []
+        if allowed_sources is None:
+            eligible_indices = list(range(len(self.chunks)))
+        else:
+            allowed = set(allowed_sources)
+            eligible_indices = [i for i, chunk in enumerate(self.chunks)
+                                if chunk.source in allowed]
+        # An empty ACL result is a deny-all, never a request to search everything.
+        if not eligible_indices:
+            return []
+        candidate_chunks = [self.chunks[i] for i in eligible_indices]
+        candidate_vectors = self.vectors[eligible_indices]
+        candidate_bm25 = BM25(candidate_chunks)
         qvec = self.client.embed(["search_query: " + q for q in queries])
         if qvec.shape[1] != self.vectors.shape[1]:
             raise ValueError("Embedding dimension changed; rebuild the index.")
-        rankings, best = [], np.full(len(self.chunks), -1.0)
+        rankings, best = [], np.full(len(eligible_indices), -1.0)
         for q, v in zip(queries, qvec):
-            semantic = self.vectors @ v
+            semantic = candidate_vectors @ v
             best = np.maximum(best, semantic)
             eligible = [i for i in np.argsort(-semantic, kind="stable")
                         if min_similarity is None or semantic[i] >= min_similarity]
             rankings.append(eligible[:CANDIDATES])
-            keyword = self.bm25.search(q)
-            rankings.append([i for i in np.argsort(-keyword, kind="stable") if keyword[i] > 0][:CANDIDATES])
+            keyword = candidate_bm25.search(q)
+            rankings.append([i for i in np.argsort(-keyword, kind="stable")
+                             if keyword[i] > 0][:CANDIDATES])
         result, seen = [], set()
         for i in rrf(rankings):
-            chunk = self.chunks[i]
+            chunk = candidate_chunks[i]
             key = chunk.text.casefold()
             if key not in seen:
                 seen.add(key)
@@ -551,10 +564,12 @@ class RAGEngine:
         self.search = Search(*self.index.load(), self.client)
         return self.search
 
-    def retrieve(self, question: str, *, top: int = TOP_K, min_similarity=None):
+    def retrieve(self, question: str, *, top: int = TOP_K, min_similarity=None,
+                 allowed_sources=None):
         if self.search is None:
             self.load()
-        return self.search.retrieve([question], top=top, min_similarity=min_similarity)
+        return self.search.retrieve([question], top=top, min_similarity=min_similarity,
+                                    allowed_sources=allowed_sources)
 
     def close(self):
         self.index.close()

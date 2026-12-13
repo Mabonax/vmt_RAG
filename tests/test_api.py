@@ -23,7 +23,9 @@ class FakeEngine:
         self.client = FakeClient()
         self.search = SimpleNamespace(chunks=[Chunk("demo.txt", None, 1, "Project budget R125,000.")])
 
-    def retrieve(self, query, top=5):
+    def retrieve(self, query, top=5, allowed_sources=None):
+        if allowed_sources is not None and self.search.chunks[0].source not in allowed_sources:
+            return []
         return [(self.search.chunks[0], 0.8)]
 
     def refresh(self, force=False):
@@ -37,6 +39,25 @@ class FakeEngine:
 
 
 class ApiSecurityTests(unittest.TestCase):
+    def make_indexed_demo_store(self, principals=("default",)):
+        import tempfile
+        from pathlib import Path
+        from vmt_intelligence.documents.lifecycle import DocumentStore
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        store = DocumentStore(root / "metadata.sqlite3", root / "documents", root / "archive")
+        source = root / "documents" / "demo.txt"
+        source.parent.mkdir(parents=True)
+        source.write_text("Project budget R125,000.", encoding="utf-8")
+        store.create_document(document_id="demo-doc", filename="demo.txt",
+            relative_path="demo.txt", storage_path=source, content_type="text/plain",
+            size_bytes=24, sha256="d" * 64, classification="internal",
+            description="demo fixture", principals=principals)
+        job = store.claim_job()
+        store.complete_job(job["id"], "demo-doc")
+        return store
+
     def test_health_is_public_and_has_request_id(self):
         client = TestClient(create_app(engine=FakeEngine(), api_token="secret"))
         response = client.get("/health")
@@ -58,7 +79,8 @@ class ApiSecurityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
 
     def test_query_returns_source_and_valid_citation(self):
-        client = TestClient(create_app(engine=FakeEngine(), api_token="secret"))
+        store = self.make_indexed_demo_store()
+        client = TestClient(create_app(engine=FakeEngine(), api_token="secret", document_store=store))
         response = client.post("/v1/query", headers={"Authorization":"Bearer secret"},
                                json={"question":"What is the budget?"})
         self.assertEqual(response.status_code, 200)
@@ -172,6 +194,43 @@ class ApiSecurityTests(unittest.TestCase):
             self.assertEqual(updated.json()["version"], 2)
             history = client.get(f"/v1/documents/{original['id']}/versions", headers=headers)
             self.assertEqual([v["version"] for v in history.json()["versions"]], [2, 1])
+
+
+    def test_principal_acl_blocks_retrieval_and_metadata_before_model_context(self):
+        store = self.make_indexed_demo_store(principals=("alice",))
+        client = TestClient(create_app(
+            engine=FakeEngine(), api_token="legacy-token", admin_token="admin-token",
+            principal_tokens={"alice-secret":"alice", "bob-secret":"bob"},
+            document_store=store,
+        ))
+        alice = {"Authorization":"Bearer alice-secret"}
+        bob = {"Authorization":"Bearer bob-secret"}
+        allowed = client.post("/v1/query", headers=alice, json={"question":"What is the budget?"})
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(allowed.json()["sources"][0]["source"], "demo.txt")
+        denied = client.post("/v1/query", headers=bob, json={"question":"What is the budget?"})
+        self.assertTrue(denied.json()["abstained"])
+        self.assertEqual(denied.json()["sources"], [])
+        self.assertEqual(client.post("/v1/retrieve", headers=bob,
+            json={"query":"budget"}).json()["results"], [])
+        self.assertEqual(client.get("/v1/documents/demo-doc", headers=bob).status_code, 404)
+        self.assertEqual(client.get("/v1/documents", headers=bob).json()["documents"], [])
+        self.assertEqual(client.get("/v1/documents/demo-doc", headers=alice).status_code, 200)
+
+    def test_admin_can_replace_document_acl(self):
+        store = self.make_indexed_demo_store(principals=("alice",))
+        client = TestClient(create_app(engine=FakeEngine(), api_token="alice-token",
+            admin_token="admin-token", principal_tokens={"alice-token":"alice", "bob-token":"bob"},
+            document_store=store))
+        response = client.put("/v1/documents/demo-doc/acl",
+            headers={"Authorization":"Bearer admin-token"},
+            json={"principals":["bob"]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([grant["principal"] for grant in response.json()["grants"]], ["bob"])
+        self.assertEqual(client.get("/v1/documents/demo-doc",
+            headers={"Authorization":"Bearer alice-token"}).status_code, 404)
+        self.assertEqual(client.get("/v1/documents/demo-doc",
+            headers={"Authorization":"Bearer bob-token"}).status_code, 200)
 
 
 if __name__ == "__main__":

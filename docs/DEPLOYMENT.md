@@ -17,8 +17,9 @@ firewall policy, secrets manager or host security review.
 
 1. Copy `.env.example` to `.env`.
 2. Replace both tokens with different high-entropy secrets. Do not commit `.env`.
-3. Ensure `documents/` and `document-archive/` are private directories.
-4. Confirm configured Ollama model tags match `ollama list`.
+3. For multi-principal access, set `VMT_API_PRINCIPALS` to a JSON object mapping unique bearer tokens to stable principal IDs, for example `{"long-token-for-records":"records-team","long-token-for-finance":"finance-team"}`. The legacy single-token setup maps `VMT_API_TOKEN` to `default`.
+4. Ensure `documents/` and `document-archive/` are private directories.
+5. Confirm configured Ollama model tags match `ollama list`.
 
 The document directory is writable by the container because authenticated
 uploads and version updates need to stage files. Do not mount it read-only.
@@ -49,7 +50,9 @@ a multi-worker or multi-instance control.
 - Uploads are stored under the document mount; archived versions are moved to
   the archive mount. Registry and queue metadata are stored in the index volume.
 - Back up documents, archive and index volumes together. Test restores.
-- Use the admin token for upload, version, archive, retry and refresh routes.
+- Use the admin token for upload, version, ACL changes, archive, retry and refresh routes.
+- Grant each document only to the principals that require it. Existing registry records have no implicit ACL grants after the ACL migration.
+- Files manually copied into the filesystem ingestion directory are intentionally not available through the authenticated API until registered and granted.
 - Monitor disk space, Ollama availability, model memory and request latency.
 - Avoid logging prompts, source contents, bearer tokens or raw model outputs.
 - Keep one API worker while the service shares one in-process RAG engine.
