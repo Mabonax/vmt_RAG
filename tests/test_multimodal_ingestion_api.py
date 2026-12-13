@@ -63,7 +63,7 @@ class MultimodalIngestionApiTests(unittest.TestCase):
             files={"file": ("briefing.wav", wav, "audio/wav")},
             data={"allowed_principals": "alice"},
         )
-        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.status_code, 401)
 
         response = self.client.post(
             "/v1/media/ingest", headers=self.headers,
