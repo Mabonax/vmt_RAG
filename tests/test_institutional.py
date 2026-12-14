@@ -19,17 +19,18 @@ class VaultCredentialResolverTests(unittest.TestCase):
         resolver = VaultCredentialResolver(
             address="https://vault.example.org", token="vault-access-token",
         )
-        with patch("vmt_intelligence.institutional.urlopen", return_value=response) as request:
+        with patch("vmt_intelligence.institutional.build_opener") as opener_factory:
+            opener_factory.return_value.open.return_value.__enter__.return_value = response
             value = resolver("vault:kv/data/mcp/research#token")
         self.assertEqual(value, "remote-secret")
-        args, _kwargs = request.call_args
-        self.assertIn("/v1/kv/data/mcp/research", args[0].full_url)
-        self.assertEqual(args[0].get_header("X-vault-token"), "vault-access-token")
+        request = opener_factory.return_value.open.call_args.args[0]
+        self.assertIn("/v1/kv/data/mcp/research", request.full_url)
+        self.assertEqual(request.get_header("X-vault-token"), "vault-access-token")
         self.assertNotIn("remote-secret", repr(resolver))
 
     def test_rejects_invalid_reference_before_network_access(self):
         resolver = VaultCredentialResolver(address="https://vault.example.org", token="token")
-        with patch("vmt_intelligence.institutional.urlopen") as request:
+        with patch("vmt_intelligence.institutional.build_opener") as request:
             with self.assertRaises(ValueError):
                 resolver("vault:../../secret#token")
             request.assert_not_called()
@@ -110,9 +111,10 @@ class InstitutionalJWTTests(unittest.TestCase):
             )
             response = io.BytesIO(b'{"data":{"data":{"token":"secret"}}}')
             with patch.dict(os.environ, {"VAULT_TOKEN_FILE": str(token_file)}), \
-                 patch("vmt_intelligence.institutional.urlopen", return_value=response) as request:
+                 patch("vmt_intelligence.institutional.build_opener") as request:
+                request.return_value.open.return_value.__enter__.return_value = response
                 resolver("vault:kv/data/mcp/research#token")
-                self.assertEqual(request.call_args.args[0].get_header("X-vault-token"), "agent-token-one")
+                self.assertEqual(request.return_value.open.call_args.args[0].get_header("X-vault-token"), "agent-token-one")
 
 
 if __name__ == "__main__":
