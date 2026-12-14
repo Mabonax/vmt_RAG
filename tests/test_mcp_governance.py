@@ -2,6 +2,7 @@ import asyncio
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -341,6 +342,37 @@ class MCPGovernanceTests(unittest.TestCase):
         self.assertFalse(captured[1]["follow_redirects"])
         self.assertEqual(captured[0]["headers"], {"Authorization": "Bearer secret-token"})
         self.assertEqual(captured[1]["headers"], {})
+
+
+    def test_revocation_waits_for_in_flight_call_and_blocks_next_dispatch(self):
+        self.register_approved_server()
+        tool = self.store.record_discovery(
+            "research", [{"name": "lookup", "inputSchema": {"type": "object", "properties": {}}}],
+            actor="admin",
+        )[0]
+        self.store.approve_tool(tool.id, actor="admin", reason="Reviewed.")
+        entered, release = Event(), Event()
+
+        class BlockingClient(FakeRemoteClient):
+            async def call_tool(self, name, arguments):
+                entered.set()
+                await asyncio.to_thread(release.wait, 5)
+                return SimpleNamespace(is_error=False, content=[])
+
+        spec = MCPToolGovernance(self.store, client_factory=BlockingClient).approved_tool_spec(tool.id)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            running = pool.submit(spec.handler)
+            self.assertTrue(entered.wait(2), "remote call did not start")
+            revoking = pool.submit(
+                self.store.revoke_tool, tool.id, actor="admin", reason="Concurrent security revocation."
+            )
+            self.assertFalse(revoking.done(), "revocation must wait for the active dispatch to drain")
+            release.set()
+            running.result(timeout=3)
+            revoking.result(timeout=3)
+
+        with self.assertRaises(PermissionError):
+            spec.handler()
 
 
 if __name__ == "__main__":
