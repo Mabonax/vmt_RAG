@@ -97,7 +97,8 @@ def validate_arguments(schema: dict, value: Any, path: str = "arguments") -> Non
             if len(item) < rule.get("minLength", 0) or len(item) > rule.get("maxLength", 100000):
                 raise ValueError(f"Invalid string length for {key}.")
         if isinstance(item, (int, float)) and not isinstance(item, bool):
-            if item < rule.get("minimum", float("-inf")) or item > rule.get("maximum", float("inf")):
+            import math
+            if not math.isfinite(item) or item < rule.get("minimum", float("-inf")) or item > rule.get("maximum", float("inf")):
                 raise ValueError(f"Numeric value out of range for {key}.")
         if isinstance(item, dict) and kind == "object":
             validate_arguments(rule, item, f"{path}.{key}")
