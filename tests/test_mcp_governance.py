@@ -163,7 +163,7 @@ class MCPGovernanceTests(unittest.TestCase):
     def test_principal_grants_are_removed_when_tool_is_revoked(self):
         self.register_approved_server()
         tool = self.store.record_discovery(
-            "research", [{"name": "lookup", "inputSchema": {"type": "object", "properties": {}}}],
+            "research", [{"name": "lookup", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}}],
             actor="admin",
         )[0]
         self.store.approve_tool(tool.id, actor="admin", reason="Reviewed.")
@@ -171,7 +171,7 @@ class MCPGovernanceTests(unittest.TestCase):
             tool.id, principal="analyst", actor="admin", reason="Analyst requires policy lookup.",
         )
         granted = self.store.permissions_for_principal("analyst")
-        spec = MCPToolGovernance(self.store).approved_tool_spec(tool.id)
+        spec = MCPToolGovernance(self.store, client_factory=FakeRemoteClient).approved_tool_spec(tool.id)
         self.assertEqual(granted, set(spec.permissions))
         self.assertEqual(spec.handler(__vmt_principal="analyst", query="policy")[0]["text"], "lookup:policy")
         self.store.revoke_tool_grant(
