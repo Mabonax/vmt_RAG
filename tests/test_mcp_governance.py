@@ -370,7 +370,8 @@ class MCPGovernanceTests(unittest.TestCase):
             running = pool.submit(spec.handler, __vmt_principal="analyst")
             self.assertTrue(entered.wait(2), "remote call did not start")
             revoking = pool.submit(
-                self.store.revoke_tool, tool.id, actor="admin", reason="Concurrent security revocation."
+                self.store.revoke_tool_grant, tool.id, principal="analyst",
+                actor="admin", reason="Concurrent grant revocation."
             )
             self.assertFalse(revoking.done(), "revocation must wait for the active dispatch to drain")
             release.set()
