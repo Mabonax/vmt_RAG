@@ -527,6 +527,7 @@ class MCPServerRegistry:
                 changed = db.execute("UPDATE mcp_tools SET status='revoked' WHERE id=?", (tool_id,)).rowcount
                 if not changed:
                     raise ValueError("Unknown MCP tool.")
+                db.execute("DELETE FROM mcp_principal_tool_grants WHERE tool_id=?", (tool_id,))
                 self._audit(db, actor, "tool.revoke", "tool", tool_id, reason)
 
     def audit_events(self, *, limit: int = 100) -> list[dict]:
