@@ -100,10 +100,6 @@ class InstitutionalJWTTests(unittest.TestCase):
                 provider.authenticate(token)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
     def test_reads_rotating_vault_agent_token_file(self):
         import os
         with tempfile.TemporaryDirectory() as folder:
@@ -117,3 +113,7 @@ if __name__ == "__main__":
                  patch("vmt_intelligence.institutional.urlopen", return_value=response) as request:
                 resolver("vault:kv/data/mcp/research#token")
                 self.assertEqual(request.call_args.args[0].get_header("X-vault-token"), "agent-token-one")
+
+
+if __name__ == "__main__":
+    unittest.main()
