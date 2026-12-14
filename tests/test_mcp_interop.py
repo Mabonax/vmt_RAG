@@ -5,6 +5,7 @@ The CI suite skips this test unless an institution supplies a test endpoint.
 """
 import asyncio
 import os
+import json
 import unittest
 
 from vmt_intelligence.mcp_client import MCPRemoteClient
@@ -24,6 +25,11 @@ class ExternalMCPInteroperabilityTests(unittest.TestCase):
                 self.assertIn("prompts", discovered)
                 self.assertIsInstance(discovered["tools"], list)
                 self.assertLessEqual(len(discovered["tools"]), 200)
+                tool_name = os.getenv("VMT_MCP_INTEROP_TOOL")
+                if tool_name:
+                    arguments = json.loads(os.getenv("VMT_MCP_INTEROP_TOOL_ARGS", "{}"))
+                    result = await client.call_tool(tool_name, arguments)
+                    self.assertFalse(getattr(result, "is_error", False))
                 return discovered
 
         discovered = asyncio.run(exercise())
