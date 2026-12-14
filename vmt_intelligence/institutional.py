@@ -83,12 +83,13 @@ class VaultCredentialResolver:
                     or (parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "localhost", "::1"})):
                 raise ValueError("Vault address must use HTTPS and contain no embedded credentials, query or fragment.")
         self.token = token or os.getenv("VAULT_TOKEN")
+        self.token_file = os.getenv("VAULT_TOKEN_FILE", "").strip() or None
         self.namespace = namespace or os.getenv("VAULT_NAMESPACE")
         self.timeout = max(1.0, min(float(timeout), 10.0))
 
     def __call__(self, reference: str | None) -> str | None:
-        if not self.address or not self.token:
-            raise RuntimeError("Vault address and token are required for credential resolution.")
+        if not self.address or (not self.token and not self.token_file):
+            raise RuntimeError("Vault address and token or token file are required for credential resolution.")
         if not isinstance(reference, str) or not reference.startswith("vault:") or "#" not in reference:
             raise ValueError("Vault credential references must use vault:<mount>/data/<path>#<field>.")
         path, field = reference[6:].split("#", 1)
@@ -96,7 +97,15 @@ class VaultCredentialResolver:
             raise ValueError("Invalid Vault credential reference.")
         if not path.split("/")[0] or "/data/" not in path:
             raise ValueError("Vault credential path must target a KV v2 data endpoint.")
-        headers = {"X-Vault-Token": self.token, "Accept": "application/json"}
+        vault_token = self.token
+        if self.token_file:
+            try:
+                vault_token = __import__("pathlib").Path(self.token_file).read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                raise RuntimeError("Vault token file could not be read.") from exc
+        if not vault_token:
+            raise RuntimeError("Vault token is empty.")
+        headers = {"X-Vault-Token": vault_token, "Accept": "application/json"}
         if self.namespace:
             headers["X-Vault-Namespace"] = self.namespace
         request = Request(f"{self.address}/v1/{quote(path, safe='/')}", headers=headers)
