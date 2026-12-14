@@ -168,3 +168,35 @@ uv sync
 uv pip install -r requirements-api.txt httpx
 uv run python -m unittest discover -s tests -v
 ```
+
+
+### Institutional identity, secrets and operations
+
+Optional institutional integrations are installed with:
+
+\`\`\`bash
+uv pip install -r requirements-institutional.txt
+\`\`\`
+
+For OIDC/JWT identity, configure the trusted issuer's HTTPS JWKS endpoint and exact issuer/audience values. API principals are taken from the configured claim (default \`sub\`); administrative routes additionally require the configured role (default \`vmt-admin\`):
+
+\`\`\`bash
+VMT_IDENTITY_MODE=jwt
+VMT_JWKS_URL=https://identity.example.org/.well-known/jwks.json
+VMT_JWT_ISSUER=https://identity.example.org/
+VMT_JWT_AUDIENCE=vmt-intelligence
+VMT_JWT_PRINCIPAL_CLAIM=sub
+VMT_JWT_ROLES_CLAIM=roles
+VMT_JWT_ADMIN_ROLE=vmt-admin
+VMT_JWT_ALGORITHMS=RS256,ES256
+\`\`\`
+
+When JWT mode is enabled, static API and admin bearer tokens are not used for request authentication. Tokens are signature-verified against JWKS and checked for issuer, audience, expiry and required claims. Keep the issuer and JWKS endpoint under institutional control.
+
+For HashiCorp Vault KV v2, configure \`VAULT_ADDR\`, \`VAULT_TOKEN\` (prefer a short-lived workload identity token or Vault Agent rather than a long-lived environment token), and optionally \`VAULT_NAMESPACE\`. Store the MCP bearer credential in Vault and register a reference such as \`vault:kv/data/mcp/research#token\`. Only the reference is stored in SQLite; the secret value is resolved at connection time and is never returned by management endpoints.
+
+MCP egress remains deny-by-default at the hostname layer: set \`VMT_MCP_ALLOWED_HOSTS\` to exact approved hostnames. Set \`VMT_MCP_EGRESS_ENFORCE_DNS=1\` to resolve each destination before registration, discovery, connection testing and tool invocation, rejecting private, loopback, link-local and otherwise non-global addresses. This DNS preflight is defense in depth, not a replacement for host/container firewall rules: enforce outbound TCP policy at the deployment boundary and prevent direct egress that bypasses the approved egress path. Do not permit broad outbound access from the VMT container.
+
+Set \`VMT_MCP_ALERT_WEBHOOK\` to an HTTPS webhook endpoint to receive discovery and connection failure notifications. The admin-only \`GET /v1/mcp/metrics\` endpoint returns current registry counts, in-process management API request counters and Prometheus text exposition. Counters reset when the process restarts; use a Prometheus scraper or external metrics backend for durable history and alert rules.
+
+Live interoperability acceptance is opt-in. Set \`VMT_MCP_INTEROP_URL\` (and optionally \`VMT_MCP_INTEROP_TOKEN\`) in a controlled test environment to run the real Streamable HTTP initialization and capability-discovery test. The normal CI suite skips this test when no external endpoint is configured. A successful mock test is not a substitute for testing against each institution's real MCP server and identity provider.
