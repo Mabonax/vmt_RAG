@@ -155,7 +155,7 @@ class MCPGovernanceTests(unittest.TestCase):
         spec = MCPToolGovernance(
             self.store, client_factory=FakeRemoteClient
         ).approved_tool_spec(discovered[0].id)
-        self.assertEqual(spec.handler(query="policy")[0]["text"], "lookup:policy")
+        self.assertEqual(spec.handler(__vmt_principal="analyst", query="policy")[0]["text"], "lookup:policy")
         self.store.revoke_tool(discovered[0].id, actor="admin", reason="Access withdrawn.")
         with self.assertRaises(PermissionError):
             spec.handler(query="policy")
@@ -284,7 +284,7 @@ class MCPGovernanceTests(unittest.TestCase):
         spec = MCPToolGovernance(self.store, client_factory=FakeRemoteClient).approved_tool_spec(tool.id)
         self.store.disable_server("research", actor="admin", reason="Server disabled for security review.")
         with self.assertRaises(PermissionError):
-            spec.handler(query="must not dispatch")
+            spec.handler(__vmt_principal="analyst", query="must not dispatch")
 
     def test_remote_client_rejects_lookalike_loopback_hosts_and_embedded_credentials(self):
         for endpoint in (
