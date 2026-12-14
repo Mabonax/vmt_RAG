@@ -36,6 +36,9 @@ class InstitutionalIdentityProvider:
         self.principal_claim = principal_claim
         self.roles_claim = roles_claim
         self.admin_role = admin_role
+        allowed_algorithms = {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}
+        if not algorithms or any(item not in allowed_algorithms for item in algorithms):
+            raise ValueError("JWT algorithms must be approved asymmetric signing algorithms.")
         self.algorithms = list(algorithms)
         self._client = jwt.PyJWKClient(jwks_url, cache_jwk_set=True, lifespan=300)
 
@@ -74,6 +77,11 @@ class VaultCredentialResolver:
     def __init__(self, *, address: str | None = None, token: str | None = None,
                  namespace: str | None = None, timeout: float = 3.0):
         self.address = (address or os.getenv("VAULT_ADDR", "")).rstrip("/")
+        if self.address:
+            parsed = urlsplit(self.address)
+            if (not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment
+                    or (parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "localhost", "::1"})):
+                raise ValueError("Vault address must use HTTPS and contain no embedded credentials, query or fragment.")
         self.token = token or os.getenv("VAULT_TOKEN")
         self.namespace = namespace or os.getenv("VAULT_NAMESPACE")
         self.timeout = max(1.0, min(float(timeout), 10.0))
@@ -94,7 +102,10 @@ class VaultCredentialResolver:
         request = Request(f"{self.address}/v1/{quote(path, safe='/')}", headers=headers)
         try:
             with urlopen(request, timeout=self.timeout) as response:
-                payload = json.loads(response.read(1_000_001))
+                raw = response.read(1_000_001)
+                if len(raw) > 1_000_000:
+                    raise RuntimeError("Vault response exceeded the configured size limit.")
+                payload = json.loads(raw)
         except (HTTPError, URLError, TimeoutError, ValueError) as exc:
             raise RuntimeError("Vault credential lookup failed.") from exc
         value = payload.get("data", {}).get("data", {}).get(field)
