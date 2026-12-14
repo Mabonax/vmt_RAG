@@ -152,13 +152,14 @@ class MCPGovernanceTests(unittest.TestCase):
             discovered[0].id, actor="admin", reason="Reviewed.",
             permissions=("mcp:server:research", "mcp:tool:research_lookup"),
         )
+        self.store.grant_tool(discovered[0].id, principal="analyst", actor="admin", reason="Test principal access.")
         spec = MCPToolGovernance(
             self.store, client_factory=FakeRemoteClient
         ).approved_tool_spec(discovered[0].id)
         self.assertEqual(spec.handler(__vmt_principal="analyst", query="policy")[0]["text"], "lookup:policy")
         self.store.revoke_tool(discovered[0].id, actor="admin", reason="Access withdrawn.")
         with self.assertRaises(PermissionError):
-            spec.handler(query="policy")
+            spec.handler(__vmt_principal="analyst", query="policy")
 
     def test_principal_grants_are_removed_when_tool_is_revoked(self):
         self.register_approved_server()
