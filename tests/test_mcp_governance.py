@@ -471,7 +471,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class MCPStrictEgressTests(unittest.TestCase):
+class MCPStrictEgressTests(MCPGovernanceTests):
     def test_strict_egress_rejects_private_dns_answers(self):
         from unittest.mock import patch
         import os
