@@ -404,3 +404,12 @@ class InstitutionalIntegrationTests(unittest.TestCase):
         response = client.get("/v1/mcp/metrics", headers={"Authorization": "Bearer admin"})
         self.assertEqual(response.status_code, 200)
         self.assertIn("vmt_mcp_http_requests_total", response.json()["prometheus"])
+
+    def test_prometheus_metrics_route_returns_text_exposition(self):
+        client = TestClient(create_app(engine=FakeEngine(), api_token="user", admin_token="admin"))
+        response = client.get("/v1/mcp/metrics/prometheus", headers={
+            "Authorization": "Bearer admin",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/plain", response.headers["content-type"])
+        self.assertIn("vmt_mcp_servers", response.text)
