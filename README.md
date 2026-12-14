@@ -59,6 +59,8 @@ $env:VMT_CHAT_MODEL = "gemma4:12b"
 # Optional: map each API bearer token to a stable principal ID.
 $env:VMT_API_PRINCIPALS = '{"long-random-token-for-records":"records-team","long-random-token-for-finance":"finance-team"}'
 $env:VMT_API_DOCS = "1" # Optional: enable interactive API docs for local development only
+$env:VMT_MCP_ALLOWED_HOSTS = "approved-mcp.example.org" # Exact host allowlist for remote MCP servers
+$env:VMT_MCP_REGISTRY_DB = ".rag_index/mcp_registry.sqlite3"
 uv run uvicorn vmt_intelligence.api.app:app --host 127.0.0.1 --port 8765
 ```
 
@@ -105,7 +107,6 @@ uv pip install -r requirements-rerank.txt
 uv pip install -r requirements-docling.txt
 uv pip install -r requirements-agents.txt
 uv pip install -r requirements-mcp.txt
-uv pip install -r requirements-mcp.txt
 uv pip install -r requirements-speech.txt
 uv pip install -r requirements-evaluation.txt
 ```
@@ -113,7 +114,8 @@ uv pip install -r requirements-evaluation.txt
 - Cross-encoder reranking is CPU-first; keep it off a 6 GB GPU shared with Ollama unless profiled.
 - Docling is currently an extraction adapter; it is not yet wired into the canonical page-provenance indexer.
 - LangGraph accepts host-provided functions and does not grant arbitrary shell or filesystem access.
-- MCP SDK v2 exposes ACL-filtered tools, resources and prompts over STDIO or authenticated Streamable HTTP; an outbound MCP client adapter supports remote discovery and calls.
+- MCP SDK v2 exposes ACL-filtered tools, resources and prompts over STDIO or authenticated Streamable HTTP.
+- The outbound MCP registry stores approved servers and discovered tool schemas. Servers and tools require separate administrator approval; tool access is granted to individual VMT principals. Admin routes are under `/v1/mcp`; see `docs/MCP_GOVERNANCE.md`.
 - faster-whisper defaults to CPU/int8.
 - Video analysis can optionally combine sampled vision frames, OCR and speech segments. Install FFmpeg/ffprobe on the host, `requirements-video.txt` and `requirements-speech.txt`, then set `VMT_ENABLE_SPEECH=1`; send `include_audio=true` to `POST /v1/video/analyze`.
 - Managed multimodal ingestion: administrative `POST /v1/media/ingest` converts image/audio/video uploads into provenance-bearing Markdown evidence, then queues the generated record in the existing document lifecycle for ACL-controlled RAG indexing. Original media is deleted after processing.
