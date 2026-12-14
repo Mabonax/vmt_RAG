@@ -47,6 +47,26 @@ class MCPCircuitBreakerTests(unittest.TestCase):
         self.assertEqual(self.second_worker.circuit_status("research")["state"], "closed")
         self.assertEqual(self.second_worker.circuit_status("research")["failure_count"], 0)
 
+    def test_late_success_cannot_close_an_already_open_circuit(self):
+        with patch("vmt_intelligence.mcp_governance.time.time", return_value=100.0):
+            self.registry.begin_server_call("research")
+            self.registry.begin_server_call("research")
+            self.registry.finish_server_call("research", success=False, error_type="TimeoutError")
+            self.registry.finish_server_call("research", success=False, error_type="TimeoutError")
+            self.registry.finish_server_call("research", success=True)
+        self.assertEqual(self.registry.circuit_status("research")["state"], "open")
+
+    def test_late_failure_cannot_close_or_clear_an_open_circuit(self):
+        with patch("vmt_intelligence.mcp_governance.time.time", return_value=100.0):
+            self.registry.begin_server_call("research")
+            self.registry.begin_server_call("research")
+            self.registry.finish_server_call("research", success=False, error_type="TimeoutError")
+            self.registry.finish_server_call("research", success=False, error_type="TimeoutError")
+            self.registry.finish_server_call("research", success=False, error_type="ConnectionError")
+        status = self.registry.circuit_status("research")
+        self.assertEqual(status["state"], "open")
+        self.assertEqual(status["failure_count"], 3)
+
     def test_failed_half_open_probe_reopens_circuit_and_persists(self):
         with patch("vmt_intelligence.mcp_governance.time.time", return_value=100.0):
             self.registry.begin_server_call("research")
