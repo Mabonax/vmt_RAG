@@ -53,6 +53,10 @@ class ToolRegistry:
     def get(self, name: str) -> ToolSpec | None:
         return self._tools.get(name)
 
+    def unregister(self, name: str) -> ToolSpec | None:
+        """Remove a tool from future model discovery and execution."""
+        return self._tools.pop(name, None)
+
     def list(self, *, groups: set[str] | None = None) -> list[ToolSpec]:
         return [tool for tool in self._tools.values() if groups is None or tool.group in groups]
 
