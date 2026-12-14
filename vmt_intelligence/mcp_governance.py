@@ -461,19 +461,20 @@ class MCPServerRegistry:
     def grant_tool(self, tool_id: str, *, principal: str, actor: str, reason: str) -> None:
         if not reason.strip() or not re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", principal):
             raise ValueError("A valid principal and grant reason are required.")
-        with self._connect() as db:
-            row = db.execute(
-                """SELECT t.status,s.status AS server_status FROM mcp_tools t
-                   JOIN mcp_servers s ON s.id=t.server_id WHERE t.id=?""", (tool_id,)
-            ).fetchone()
-            if row is None or row["status"] != "approved" or row["server_status"] != "approved":
-                raise PermissionError("Only approved tools on approved servers can be granted.")
-            db.execute(
-                "INSERT OR REPLACE INTO mcp_principal_tool_grants(tool_id,principal,granted_by,granted_at) VALUES(?,?,?,?)",
-                (tool_id, principal, actor, _now()),
-            )
-            self._audit(db, actor, "tool.grant", "tool", tool_id,
-                        f"Granted to principal {principal}: {reason}")
+        with self.execution_lock(tool_id):
+            with self._connect() as db:
+                row = db.execute(
+                    """SELECT t.status,s.status AS server_status FROM mcp_tools t
+                       JOIN mcp_servers s ON s.id=t.server_id WHERE t.id=?""", (tool_id,)
+                ).fetchone()
+                if row is None or row["status"] != "approved" or row["server_status"] != "approved":
+                    raise PermissionError("Only approved tools on approved servers can be granted.")
+                db.execute(
+                    "INSERT OR REPLACE INTO mcp_principal_tool_grants(tool_id,principal,granted_by,granted_at) VALUES(?,?,?,?)",
+                    (tool_id, principal, actor, _now()),
+                )
+                self._audit(db, actor, "tool.grant", "tool", tool_id,
+                            f"Granted to principal {principal}: {reason}")
 
     def revoke_tool_grant(self, tool_id: str, *, principal: str, actor: str, reason: str) -> None:
         if not reason.strip():
