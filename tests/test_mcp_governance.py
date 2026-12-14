@@ -166,7 +166,9 @@ class MCPGovernanceTests(unittest.TestCase):
         self.store.grant_tool(
             tool.id, principal="analyst", actor="admin", reason="Analyst requires policy lookup.",
         )
-        self.assertIn(f"mcp:tool:{tool.id}", self.store.permissions_for_principal("analyst"))
+        granted = self.store.permissions_for_principal("analyst")
+        spec = MCPToolGovernance(self.store).approved_tool_spec(tool.id)
+        self.assertEqual(granted, set(spec.permissions))
         self.store.revoke_tool_grant(
             tool.id, principal="analyst", actor="admin", reason="Role changed.",
         )
