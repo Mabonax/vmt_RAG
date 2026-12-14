@@ -222,4 +222,11 @@ The admin-authenticated \`GET /v1/mcp/metrics\` endpoint returns server/tool lif
 - Enforce outbound firewall/proxy policy at the host or container boundary.
 - Run the opt-in live MCP acceptance suite against a non-production representative server.
 - Scrape metrics into Prometheus or an equivalent backend and configure actionable alert routes.
-- Keep the existing single-worker restriction until distributed execution leases and cross-worker revocation/drain coordination are implemented.
+- MCP tool invocations and grant/revoke/disable operations now share a SQLite execution lease, coordinating workers that share the same local registry database. Configure `VMT_MCP_LEASE_SECONDS` (default 90; must exceed the 30-second tool execution limit) and `VMT_MCP_LEASE_WAIT_SECONDS` (default 45). The lease expires after a worker crash so another worker can recover. This backend is for multiple processes on one host with a local SQLite volume; SQLite WAL is not a supported multi-host coordination mechanism. Keep deployments single-host until PostgreSQL advisory locks or a dedicated distributed lease service, fencing/renewal guarantees and multi-host failure tests are implemented.
+
+
+### Cross-worker execution coordination (Phase 5 foundation)
+
+The MCP registry now creates a durable `mcp_execution_leases` table. Every remote invocation and every grant/revoke/tool-disable/server-disable drain operation acquires the same per-tool lease after taking its local re-entrant lock. This extends the existing drain guarantee across API worker processes that share the same local SQLite database. Lease acquisition is transactional, bounded by a wait timeout, and owner-checked on release; expired leases can be reclaimed after a worker crash.
+
+This is deliberately a **same-host multi-process** capability, not a claim of multi-host distributed locking. SQLite WAL databases must live on a supported local filesystem and must not be shared across hosts over NFS/SMB. The lease duration defaults to 90 seconds, above the current 30-second MCP tool timeout. If tool execution timeouts are increased, the lease duration must be increased accordingly. Before multi-host production deployment, replace this backend with PostgreSQL advisory/row locks or a dedicated lease service that provides renewal and fencing tokens, then test worker crashes, network partitions and concurrent revocation.
