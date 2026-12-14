@@ -107,10 +107,24 @@ def validate_arguments(schema: dict, value: Any, path: str = "arguments") -> Non
             child = rule.get("items")
             if child:
                 for index, element in enumerate(item):
-                    if child.get("type") == "object":
-                        validate_arguments(child, element, f"{path}.{key}[{index}]")
-                    elif child.get("type") == "string" and not isinstance(element, str):
+                    child_type = child.get("type")
+                    valid = {
+                        "string": lambda x: isinstance(x, str),
+                        "integer": lambda x: isinstance(x, int) and not isinstance(x, bool),
+                        "number": lambda x: isinstance(x, (int, float)) and not isinstance(x, bool),
+                        "boolean": lambda x: isinstance(x, bool),
+                    }.get(child_type, lambda _x: False)(element)
+                    if not valid:
                         raise ValueError(f"Invalid array item for {key}.")
+                    if "enum" in child and element not in child["enum"]:
+                        raise ValueError(f"Invalid array item value for {key}.")
+                    if isinstance(element, str):
+                        if len(element) < child.get("minLength", 0) or len(element) > child.get("maxLength", 100000):
+                            raise ValueError(f"Invalid array item length for {key}.")
+                    if isinstance(element, (int, float)) and not isinstance(element, bool):
+                        import math
+                        if not math.isfinite(element) or element < child.get("minimum", float("-inf")) or element > child.get("maximum", float("inf")):
+                            raise ValueError(f"Array item out of range for {key}.")
 
 
 class ToolAuditLog:
