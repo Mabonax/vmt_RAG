@@ -1,10 +1,13 @@
+import asyncio
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
 from vmt_intelligence.mcp_governance import MCPServerRegistry, MCPToolGovernance
-from vmt_intelligence.tools.registry import ToolRegistry
+from vmt_intelligence.tools.registry import ToolRegistry, validate_arguments
+from vmt_intelligence.mcp_client import MCPRemoteClient
 
 
 class FakeRemoteClient:
@@ -184,6 +187,160 @@ class MCPGovernanceTests(unittest.TestCase):
         self.store.disable_server("research", actor="admin", reason="Server compromise.")
         self.assertEqual(self.store.get_server("research").status, "disabled")
         self.assertEqual(self.store.list_tools()[0].status, "disabled")
+
+
+    def test_schema_validator_rejects_unsafe_nested_and_array_keywords(self):
+        self.register_approved_server()
+        invalid_schemas = [
+            {"type": "object", "additionalProperties": True, "properties": {}},
+            {"type": "object", "properties": {"payload": {
+                "type": "object", "properties": {"value": {"type": "string", "pattern": ".*"}}
+            }}},
+            {"type": "object", "properties": {"items": {
+                "type": "array", "items": {"type": "string", "pattern": ".*"}
+            }}},
+            {"type": "object", "properties": {"items": {
+                "type": "array", "items": {"type": "integer"}, "maxItems": -1
+            }}},
+            {"type": "object", "properties": {"count": {
+                "type": "integer", "minimum": 10, "maximum": 1
+            }}},
+            {"type": "object", "properties": {"name": {
+                "type": "string", "minLength": 5, "maxLength": 2
+            }}},
+            {"type": "object", "properties": {"choice": {
+                "type": "string", "enum": []
+            }}},
+        ]
+        for schema in invalid_schemas:
+            with self.subTest(schema=schema):
+                with self.assertRaises(ValueError):
+                    self.store.record_discovery(
+                        "research", [{"name": "invalid", "inputSchema": schema}], actor="admin"
+                    )
+
+    def test_nested_object_and_primitive_array_schema_are_normalized(self):
+        self.register_approved_server()
+        schema = {"type": "object", "properties": {
+            "filter": {"type": "object", "properties": {
+                "status": {"type": "string", "enum": ["open", "closed"]}
+            }, "required": ["status"], "additionalProperties": False},
+            "ids": {"type": "array", "items": {
+                "type": "integer", "minimum": 1, "maximum": 10
+            }, "maxItems": 3},
+        }, "required": ["filter"]}
+        tool = self.store.record_discovery(
+            "research", [{"name": "lookup", "inputSchema": schema}], actor="admin"
+        )[0]
+        self.assertEqual(tool.status, "pending")
+        validate_arguments(tool.input_schema, {"filter": {"status": "open"}, "ids": [1, 5]})
+        for arguments in (
+            {"filter": {"status": "other"}},
+            {"filter": {"status": "open", "extra": True}},
+            {"filter": {"status": "open"}, "ids": [1, 11]},
+            {"filter": {"status": "open"}, "ids": [1, 2, 3, 4]},
+            {"filter": {"status": "open"}, "ids": [True]},
+        ):
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(ValueError):
+                    validate_arguments(tool.input_schema, arguments)
+
+    def test_concurrent_grants_and_revocations_are_consistent(self):
+        self.register_approved_server()
+        tool = self.store.record_discovery(
+            "research", [{"name": "lookup", "inputSchema": {"type": "object", "properties": {}}}],
+            actor="admin",
+        )[0]
+        self.store.approve_tool(tool.id, actor="admin", reason="Reviewed.")
+        principals = [f"analyst-{index}" for index in range(12)]
+
+        def grant(principal):
+            self.store.grant_tool(tool.id, principal=principal, actor="admin", reason="Concurrent grant test.")
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            list(pool.map(grant, principals))
+        for principal in principals:
+            self.assertIn(f"mcp:tool:{tool.id}", self.store.permissions_for_principal(principal))
+
+        def revoke(principal):
+            self.store.revoke_tool_grant(tool.id, principal=principal, actor="admin", reason="Concurrent revoke test.")
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            list(pool.map(revoke, principals))
+        for principal in principals:
+            self.assertEqual(self.store.permissions_for_principal(principal), set())
+
+    def test_old_tool_spec_cannot_dispatch_after_server_disablement(self):
+        self.register_approved_server()
+        tool = self.store.record_discovery(
+            "research", [{"name": "lookup", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}}],
+            actor="admin",
+        )[0]
+        self.store.approve_tool(tool.id, actor="admin", reason="Reviewed.")
+        spec = MCPToolGovernance(self.store, client_factory=FakeRemoteClient).approved_tool_spec(tool.id)
+        self.store.disable_server("research", actor="admin", reason="Server disabled for security review.")
+        with self.assertRaises(PermissionError):
+            spec.handler(query="must not dispatch")
+
+    def test_remote_client_rejects_lookalike_loopback_hosts_and_embedded_credentials(self):
+        for endpoint in (
+            "http://localhost.attacker.example/mcp",
+            "http://127.0.0.1.attacker.example/mcp",
+            "http://user:pass@localhost/mcp",
+            "https://approved.example.org/mcp#fragment",
+        ):
+            with self.subTest(endpoint=endpoint):
+                with self.assertRaises(ValueError):
+                    MCPRemoteClient(endpoint)
+
+    def test_remote_client_disables_redirects_for_authenticated_and_anonymous_http(self):
+        import sys
+        from types import ModuleType
+        from unittest.mock import patch
+
+        captured = []
+
+        class FakeHttpClient:
+            def __init__(self, **kwargs):
+                captured.append(kwargs)
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+
+        class FakeMCPClient:
+            def __init__(self, transport):
+                self.transport = transport
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+
+        httpx = ModuleType("httpx2")
+        httpx.AsyncClient = FakeHttpClient
+        httpx.Timeout = lambda *args, **kwargs: ("timeout", args, kwargs)
+        mcp = ModuleType("mcp")
+        mcp.Client = FakeMCPClient
+        mcp_client = ModuleType("mcp.client")
+        streamable = ModuleType("mcp.client.streamable_http")
+        streamable.streamable_http_client = lambda url, http_client: ("transport", url, http_client)
+        modules = {
+            "httpx2": httpx, "mcp": mcp, "mcp.client": mcp_client,
+            "mcp.client.streamable_http": streamable,
+        }
+
+        async def exercise(token):
+            async with MCPRemoteClient("https://approved.example.org/mcp", bearer_token=token):
+                pass
+
+        with patch.dict(sys.modules, modules):
+            asyncio.run(exercise("secret-token"))
+            asyncio.run(exercise(None))
+        self.assertEqual(len(captured), 2)
+        self.assertFalse(captured[0]["follow_redirects"])
+        self.assertFalse(captured[1]["follow_redirects"])
+        self.assertEqual(captured[0]["headers"], {"Authorization": "Bearer secret-token"})
+        self.assertEqual(captured[1]["headers"], {})
 
 
 if __name__ == "__main__":
