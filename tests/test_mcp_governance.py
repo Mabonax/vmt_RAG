@@ -496,3 +496,22 @@ class MCPStrictEgressTests(MCPGovernanceTests):
             public_answer = [(None, None, None, None, ("93.184.216.34", 443))]
             with patch("vmt_intelligence.mcp_governance.socket.getaddrinfo", return_value=public_answer):
                 registry.check_egress("https://approved.example.org/mcp")
+
+
+class MCPClientEgressProxyTests(unittest.TestCase):
+    def test_required_proxy_fails_closed_when_missing(self):
+        from unittest.mock import patch
+        import os
+        with patch.dict(os.environ, {"VMT_MCP_EGRESS_REQUIRE_PROXY": "1"}, clear=True):
+            with self.assertRaises(PermissionError):
+                MCPRemoteClient("https://approved.example.org/mcp")
+
+    def test_https_proxy_is_selected_when_configured(self):
+        from unittest.mock import patch
+        import os
+        with patch.dict(os.environ, {
+            "VMT_MCP_EGRESS_REQUIRE_PROXY": "1",
+            "VMT_MCP_EGRESS_PROXY": "https://egress.example.org:8443",
+        }, clear=True):
+            client = MCPRemoteClient("https://approved.example.org/mcp")
+        self.assertEqual(client.egress_proxy, "https://egress.example.org:8443")
