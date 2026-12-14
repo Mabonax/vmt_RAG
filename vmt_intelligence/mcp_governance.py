@@ -7,6 +7,7 @@ Only approved tools can be projected into VMT's host-owned ToolRegistry.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
