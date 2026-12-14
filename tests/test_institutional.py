@@ -1,8 +1,16 @@
 import io
+import tempfile
+import time
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from vmt_intelligence.institutional import VaultCredentialResolver
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from vmt_intelligence.institutional import InstitutionalIdentityProvider, VaultCredentialResolver
+from vmt_intelligence.mcp_governance import MCPServerRegistry
 
 
 class VaultCredentialResolverTests(unittest.TestCase):
@@ -14,7 +22,7 @@ class VaultCredentialResolverTests(unittest.TestCase):
         with patch("vmt_intelligence.institutional.urlopen", return_value=response) as request:
             value = resolver("vault:kv/data/mcp/research#token")
         self.assertEqual(value, "remote-secret")
-        args, kwargs = request.call_args
+        args, _kwargs = request.call_args
         self.assertIn("/v1/kv/data/mcp/research", args[0].full_url)
         self.assertEqual(args[0].get_header("X-vault-token"), "vault-access-token")
         self.assertNotIn("remote-secret", repr(resolver))
@@ -26,17 +34,23 @@ class VaultCredentialResolverTests(unittest.TestCase):
                 resolver("vault:../../secret#token")
             request.assert_not_called()
 
+    def test_vault_reference_can_be_registered_as_mcp_credential(self):
+        with tempfile.TemporaryDirectory() as folder:
+            registry = MCPServerRegistry(
+                Path(folder) / "vault-ref.sqlite3",
+                allowed_hosts={"approved.example.org"},
+            )
+            server = registry.register_server(
+                server_id="secure", name="secure",
+                endpoint="https://approved.example.org/mcp",
+                created_by="admin", auth_mode="bearer",
+                credential_ref="vault:kv/data/mcp/research#token",
+            )
+        self.assertEqual(server.credential_ref, "vault:kv/data/mcp/research#token")
 
-if __name__ == "__main__":
-    unittest.main()
 
-
+class InstitutionalJWTTests(unittest.TestCase):
     def test_jwks_jwt_signature_issuer_audience_and_roles(self):
-        import time
-        import jwt
-        from types import SimpleNamespace
-        from cryptography.hazmat.primitives.asymmetric import rsa
-
         private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         public_key = private_key.public_key()
 
@@ -54,7 +68,6 @@ if __name__ == "__main__":
         }
         token = jwt.encode(claims, private_key, algorithm="RS256")
         with patch("jwt.PyJWKClient", FakeJwks):
-            from vmt_intelligence.institutional import InstitutionalIdentityProvider
             provider = InstitutionalIdentityProvider(
                 jwks_url="https://identity.example.org/.well-known/jwks.json",
                 issuer="https://identity.example.org/", audience="vmt-intelligence",
@@ -63,19 +76,29 @@ if __name__ == "__main__":
         self.assertEqual(principal, "finance.analyst")
         self.assertTrue(provider.is_admin(roles))
 
-    def test_vault_reference_can_be_registered_as_mcp_credential(self):
-        from pathlib import Path
-        import tempfile
-        from vmt_intelligence.mcp_governance import MCPServerRegistry
-        with tempfile.TemporaryDirectory() as folder:
-            registry = MCPServerRegistry(
-                Path(folder) / "vault-ref.sqlite3",
-                allowed_hosts={"approved.example.org"},
+    def test_jwt_wrong_audience_is_rejected(self):
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        public_key = private_key.public_key()
+
+        class FakeJwks:
+            def __init__(self, *_args, **_kwargs):
+                pass
+            def get_signing_key_from_jwt(self, _token):
+                return SimpleNamespace(key=public_key)
+
+        now = int(time.time())
+        token = jwt.encode({
+            "sub": "finance.analyst", "iss": "https://identity.example.org/",
+            "aud": "another-service", "iat": now, "exp": now + 300,
+        }, private_key, algorithm="RS256")
+        with patch("jwt.PyJWKClient", FakeJwks):
+            provider = InstitutionalIdentityProvider(
+                jwks_url="https://identity.example.org/jwks",
+                issuer="https://identity.example.org/", audience="vmt-intelligence",
             )
-            server = registry.register_server(
-                server_id="secure", name="secure",
-                endpoint="https://approved.example.org/mcp",
-                created_by="admin", auth_mode="bearer",
-                credential_ref="vault:kv/data/mcp/research#token",
-            )
-        self.assertEqual(server.credential_ref, "vault:kv/data/mcp/research#token")
+            with self.assertRaises(PermissionError):
+                provider.authenticate(token)
+
+
+if __name__ == "__main__":
+    unittest.main()
