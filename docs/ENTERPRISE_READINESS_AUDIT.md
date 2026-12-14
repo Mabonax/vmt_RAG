@@ -135,6 +135,23 @@ Ratings are based on repository evidence, not vendor feature comparisons.
 4. User feedback, human review queues and incident case management.
 5. Admin dashboards for model health, retrieval quality, queue latency, data lifecycle and policy violations.
 
+## Indicative remaining effort
+
+These are engineering planning ranges, not contractual estimates. They assume one or two experienced engineers, working access to the institution's identity, infrastructure and security owners, and no major redesign of the existing RAG core.
+
+| Workstream | Indicative effort | Notes |
+|---|---:|---|
+| P0 data exposure investigation/remediation | 1–3 days | Longer if incident response, notification or history/fork remediation is required |
+| Tenant boundaries, OIDC and MCP OAuth 2.1 | 3–5 engineer-weeks | Requires IdP configuration and institutional group/scope decisions |
+| Network/security hardening and independent validation | 2–3 engineer-weeks | Firewall/proxy work and penetration-test remediation may depend on external teams |
+| Reliability, multi-host coordination, SLOs and DR | 2–4 engineer-weeks | PostgreSQL/dedicated lease backend, backups, restore drills and observability |
+| AI evaluation, model governance and multimodal provenance | 2–3 engineer-weeks | Requires representative institutional data and human-reviewed gold sets |
+| Release engineering and production acceptance | 1–2 engineer-weeks | SBOM/signing/scanning, staged deployment, runbooks and final acceptance |
+
+**Planning total: approximately 10–16 focused engineer-weeks**, plus institutional provisioning, security review and acceptance lead time. With two engineers and responsive institutional stakeholders, this could translate to roughly 6–10 calendar weeks. A regulated or mission-critical deployment may take materially longer because formal assurance and governance approvals are not purely engineering tasks.
+
+The critical path is: resolve P0 data handling → establish tenant and identity boundaries → enforce network and authorization policy → validate reliability/restore → pass institutional AI and security acceptance. Adding more models or agents is not on the critical path.
+
 ## Production acceptance gates
 
 Do not declare the platform production-ready until all of the following have evidence:
@@ -154,7 +171,7 @@ Do not declare the platform production-ready until all of the following have evi
 
 ## Test and CI evidence
 
-The preceding Phase 5 lease implementation passed GitHub Actions run #305 with 194 tests (one expected opt-in skip) and a production Docker build. The circuit breaker and health-monitor additions in this audit's current branch require a new CI run before they can be counted as verified. Unit-test success and a container build do not replace live institutional interoperability, penetration testing, load testing or restore acceptance.
+The preceding Phase 5 lease implementation passed GitHub Actions run #305 with 194 tests (one expected opt-in skip) and a production Docker build. The current Phase 5 head passed GitHub Actions run #328: 205 tests passed, one expected opt-in test skipped, and the production Docker build succeeded. Unit-test success and a container build do not replace live institutional interoperability, penetration testing, load testing or restore acceptance.
 
 ## Overall conclusion
 
