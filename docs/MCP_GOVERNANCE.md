@@ -129,6 +129,14 @@ All routes below require the configured administrative bearer token.
 | POST | `/v1/mcp/servers/{id}/approve` | Approve a server |
 | POST | `/v1/mcp/servers/{id}/discover` | Discover tools from an approved server |
 | POST | `/v1/mcp/servers/{id}/disable` | Disable server and its tools/grants |
+| GET | `/v1/mcp/servers/{id}/health` | Read current connection status, last check, latency and error |
+| POST | `/v1/mcp/servers/{id}/test-connection` | Test an approved server and report available capabilities |
+| GET | `/v1/mcp/servers/{id}/discovery-history` | Read successful and failed discovery runs |
+| GET | `/v1/mcp/tools/{tool_id}/schema-versions` | Read immutable schema/description versions |
+| GET | `/v1/mcp/approvals` | List pending server and tool approvals |
+| GET | `/v1/mcp/principals` | List principals with MCP grants |
+| GET | `/v1/mcp/principals/{principal}/grants` | List a principal's grants and effective permissions |
+| GET | `/v1/mcp/grants` | List grants, optionally filtered by principal |
 | GET | `/v1/mcp/tools` | List discovered tools and approval state |
 | GET | `/v1/mcp/audit` | Read governance decisions and changes |
 | POST | `/v1/mcp/tools/{tool_id}/approve` | Approve a tool with risk and permissions |
@@ -158,6 +166,15 @@ firewall: hostname allowlisting is not a substitute for DNS/IP egress controls.
 Bearer-authenticated discovery requires an injected
 `mcp_credential_resolver` backed by the deployment secret store. The API does
 not read arbitrary secret paths or persist credential values.
+
+Connection tests are permitted only for approved servers. They record the
+connection result, timestamp, latency, and a bounded diagnostic message, and
+report tool/resource/prompt counts. A connection test does not run tool calls,
+approve tools, or modify schema versions. Discovery history records successful
+and failed discovery attempts. Each distinct tool schema/description pair is
+stored as an immutable numbered version; a changed version resets the tool to
+pending approval. All management endpoints require the administrative bearer
+token.
 
 An approved tool is added to the host-owned registry, but it is not available
 to every principal. An administrator must grant it to a VMT principal. The
