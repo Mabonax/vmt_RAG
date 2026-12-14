@@ -156,11 +156,11 @@ class MCPGovernanceTests(unittest.TestCase):
         spec = MCPToolGovernance(
             self.store, client_factory=FakeRemoteClient
         ).approved_tool_spec(discovered[0].id)
-        self.assertEqual(spec.handler(__vmt_principal="analyst", query="policy")[0]["text"], "lookup:policy")
+        self.assertEqual(spec.handler(_vmt_principal="analyst", query="policy")[0]["text"], "lookup:policy")
         self.store.revoke_tool(discovered[0].id, actor="admin", reason="Access withdrawn.")
         self.assertEqual(self.store.permissions_for_principal("analyst"), set())
         with self.assertRaises(PermissionError):
-            spec.handler(__vmt_principal="analyst", query="policy")
+            spec.handler(_vmt_principal="analyst", query="policy")
 
     def test_principal_grants_are_removed_when_tool_is_revoked(self):
         self.register_approved_server()
