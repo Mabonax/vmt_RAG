@@ -65,15 +65,15 @@ class MCPRemoteClient:
     async def discover(self) -> dict:
         """Discover the remote server's tools, resources, and prompts."""
         client = self._connected()
-        tools = await client.list_tools()
-        resources = await client.list_resources()
-        prompts = await client.list_prompts()
+        tool_result = await client.list_tools()
+        resource_result = await client.list_resources()
+        prompt_result = await client.list_prompts()
         return {
             "server_info": getattr(client, "server_info", None),
             "protocol_version": getattr(client, "protocol_version", None),
-            "tools": tools,
-            "resources": resources,
-            "prompts": prompts,
+            "tools": getattr(tool_result, "tools", tool_result),
+            "resources": getattr(resource_result, "resources", resource_result),
+            "prompts": getattr(prompt_result, "prompts", prompt_result),
         }
 
     async def call_tool(self, name: str, arguments: dict | None = None):
