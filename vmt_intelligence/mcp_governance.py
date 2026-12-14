@@ -492,6 +492,19 @@ class MCPServerRegistry:
                 self._audit(db, actor, "tool.grant.revoke", "tool", tool_id,
                             f"Revoked for principal {principal}: {reason}")
 
+    def principal_has_tool_grant(self, tool_id: str, principal: str) -> bool:
+        """Check the live principal grant and both approval states at dispatch time."""
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT 1 FROM mcp_principal_tool_grants g
+                   JOIN mcp_tools t ON t.id=g.tool_id
+                   JOIN mcp_servers s ON s.id=t.server_id
+                   WHERE g.tool_id=? AND g.principal=?
+                     AND t.status='approved' AND s.status='approved'""",
+                (tool_id, principal),
+            ).fetchone()
+        return row is not None
+
     def permissions_for_principal(self, principal: str) -> set[str]:
         with self._connect() as db:
             rows = db.execute(
@@ -563,9 +576,9 @@ class MCPToolGovernance:
         else:
             factory = self.client_factory
 
-        def invoke(**arguments):
-            # The same lock is held by revoke/disable operations: once either
-            # operation returns, no earlier invocation remains in flight.
+        def invoke(__vmt_principal: str, **arguments):
+            # The same lock is held by grant/revoke/disable operations. The live
+            # grant check prevents stale agent permission snapshots being reused.
             with self.registry.execution_lock(tool.id):
                 current_server = self.registry.get_server(tool.server_id)
                 current_tool = next((item for item in self.registry.list_tools(server_id=tool.server_id)
@@ -574,6 +587,8 @@ class MCPToolGovernance:
                     raise PermissionError("Remote MCP server is no longer approved.")
                 if current_tool is None or current_tool.status != "approved":
                     raise PermissionError("Remote MCP tool is no longer approved.")
+                if not self.registry.principal_has_tool_grant(tool.id, __vmt_principal):
+                    raise PermissionError("Principal no longer has a grant for this MCP tool.")
                 async def run():
                     token = None
                     if current_server.auth_mode == "bearer":
