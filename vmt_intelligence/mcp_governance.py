@@ -212,7 +212,11 @@ class MCPServerRegistry:
         self.enforce_dns_egress = os.getenv("VMT_MCP_EGRESS_ENFORCE_DNS", "0").strip() == "1"
         self._policy_lock_guard = RLock()
         self._execution_locks: dict[str, RLock] = {}
-        self._distributed_leases = SQLiteExecutionLease(self.path)
+        self._distributed_leases = SQLiteExecutionLease(
+            self.path,
+            lease_seconds=float(os.getenv("VMT_MCP_LEASE_SECONDS", "90")),
+            wait_seconds=float(os.getenv("VMT_MCP_LEASE_WAIT_SECONDS", "45")),
+        )
         with self._connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS mcp_servers (
