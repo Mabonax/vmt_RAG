@@ -577,7 +577,7 @@ class MCPToolGovernance:
         else:
             factory = self.client_factory
 
-        def invoke(__vmt_principal: str, **arguments):
+        def invoke(_vmt_principal: str, **arguments):
             # The same lock is held by grant/revoke/disable operations. The live
             # grant check prevents stale agent permission snapshots being reused.
             with self.registry.execution_lock(tool.id):
