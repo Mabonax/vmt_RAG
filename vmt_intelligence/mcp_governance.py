@@ -7,6 +7,7 @@ Only approved tools can be projected into VMT's host-owned ToolRegistry.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
@@ -21,8 +22,10 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, Callable
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from vmt_intelligence.tools.registry import ToolSpec
+from vmt_intelligence.mcp_coordination import SQLiteExecutionLease
 
 
 _NAME = re.compile(r"^[a-zA-Z][a-zA-Z0-9_.-]{0,127}$")
@@ -31,6 +34,20 @@ _ALLOWED_RISKS = {"read", "external", "write", "execution"}
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+async def _safe_mcp_read(operation):
+    """Retry only idempotent MCP discovery/health reads, never tool execution."""
+    attempts = int(os.getenv("VMT_MCP_SAFE_READ_RETRY_ATTEMPTS", "2"))
+    if not 1 <= attempts <= 3:
+        raise ValueError("VMT_MCP_SAFE_READ_RETRY_ATTEMPTS must be between 1 and 3.")
+    for attempt in range(attempts):
+        try:
+            return await operation()
+        except (ConnectionError, TimeoutError, OSError):
+            if attempt + 1 >= attempts:
+                raise
+            await asyncio.sleep(min(0.25 * (2 ** attempt), 1.0))
 
 
 def _json_object(value: Any, label: str) -> dict:
@@ -210,6 +227,15 @@ class MCPServerRegistry:
         self.enforce_dns_egress = os.getenv("VMT_MCP_EGRESS_ENFORCE_DNS", "0").strip() == "1"
         self._policy_lock_guard = RLock()
         self._execution_locks: dict[str, RLock] = {}
+        self._distributed_leases = SQLiteExecutionLease(
+            self.path,
+            lease_seconds=float(os.getenv("VMT_MCP_LEASE_SECONDS", "90")),
+            wait_seconds=float(os.getenv("VMT_MCP_LEASE_WAIT_SECONDS", "45")),
+        )
+        self.circuit_failure_threshold = int(os.getenv("VMT_MCP_CIRCUIT_FAILURE_THRESHOLD", "5"))
+        self.circuit_cooldown_seconds = float(os.getenv("VMT_MCP_CIRCUIT_COOLDOWN_SECONDS", "30"))
+        if self.circuit_failure_threshold < 1 or self.circuit_cooldown_seconds < 1:
+            raise ValueError("MCP circuit breaker settings must be positive.")
         with self._connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS mcp_servers (
@@ -258,6 +284,18 @@ class MCPServerRegistry:
                     started_at TEXT NOT NULL, duration_ms INTEGER NOT NULL,
                     outcome TEXT NOT NULL, error_type TEXT
                 );
+                CREATE TABLE IF NOT EXISTS mcp_server_circuits (
+                    server_id TEXT PRIMARY KEY,
+                    state TEXT NOT NULL DEFAULT 'closed',
+                    failure_count INTEGER NOT NULL DEFAULT 0,
+                    opened_at REAL,
+                    retry_after REAL,
+                    probe_owner TEXT,
+                    probe_expires_at REAL,
+                    last_failure_at TEXT,
+                    last_error_type TEXT,
+                    updated_at TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS mcp_invocations_time_idx
                     ON mcp_tool_invocations(id DESC);
                 CREATE TABLE IF NOT EXISTS mcp_tool_schema_versions (
@@ -280,10 +318,106 @@ class MCPServerRegistry:
                 if column not in columns:
                     db.execute(f"ALTER TABLE mcp_servers ADD COLUMN {column} {definition}")
 
-    def execution_lock(self, tool_id: str) -> RLock:
-        """Return a process-local policy lock shared by invocations and revocations."""
+    @contextmanager
+    def execution_lock(self, tool_id: str):
+        """Drain same-process calls and acquire a shared-database worker lease."""
         with self._policy_lock_guard:
-            return self._execution_locks.setdefault(tool_id, RLock())
+            local_lock = self._execution_locks.setdefault(tool_id, RLock())
+        with local_lock:
+            with self._distributed_leases.hold(f"mcp-tool:{tool_id}"):
+                yield
+
+
+    def circuit_status(self, server_id: str) -> dict:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM mcp_server_circuits WHERE server_id=?", (server_id,)
+            ).fetchone()
+        if row is None:
+            return {"server_id": server_id, "state": "closed", "failure_count": 0,
+                    "retry_after": None, "last_failure_at": None, "last_error_type": None}
+        return {
+            "server_id": server_id, "state": row["state"],
+            "failure_count": row["failure_count"],
+            "retry_after": row["retry_after"],
+            "last_failure_at": row["last_failure_at"],
+            "last_error_type": row["last_error_type"],
+        }
+
+    def begin_server_call(self, server_id: str) -> str | None:
+        """Admit a remote call, allowing only one cross-worker half-open probe."""
+        now = time.time()
+        owner = uuid4().hex
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT * FROM mcp_server_circuits WHERE server_id=?", (server_id,)
+            ).fetchone()
+            if row is None:
+                db.execute(
+                    "INSERT INTO mcp_server_circuits(server_id,state,updated_at) VALUES(?,'closed',?)",
+                    (server_id, _now()),
+                )
+                return None
+            state = row["state"]
+            if state == "open" and (row["retry_after"] or 0) > now:
+                raise MCPServerCircuitOpen("MCP server circuit is open; retry after its cooldown.")
+            if state in {"open", "half_open"}:
+                if (row["probe_expires_at"] or 0) > now:
+                    raise MCPServerCircuitOpen("MCP server circuit is waiting for its half-open probe.")
+                db.execute(
+                    """UPDATE mcp_server_circuits SET state='half_open',probe_owner=?,
+                       probe_expires_at=?,updated_at=? WHERE server_id=?""",
+                    (owner, now + 60.0, _now(), server_id),
+                )
+                return owner
+            return None
+
+    def finish_server_call(self, server_id: str, *, success: bool,
+                           probe_owner: str | None = None,
+                           error_type: str | None = None) -> None:
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT * FROM mcp_server_circuits WHERE server_id=?", (server_id,)
+            ).fetchone()
+            if row is None:
+                return
+            if success:
+                # A late success from a request admitted before the threshold was
+                # reached must never close a circuit that is already open.
+                if row["state"] == "open":
+                    return
+                if row["state"] == "half_open" and row["probe_owner"] != probe_owner:
+                    return
+                db.execute(
+                    """UPDATE mcp_server_circuits SET state='closed',failure_count=0,
+                       opened_at=NULL,retry_after=NULL,probe_owner=NULL,probe_expires_at=NULL,
+                       last_error_type=NULL,updated_at=? WHERE server_id=?""",
+                    (_now(), server_id),
+                )
+                return
+            if row["state"] == "open":
+                db.execute(
+                    """UPDATE mcp_server_circuits SET failure_count=failure_count+1,
+                       last_failure_at=?,last_error_type=?,updated_at=? WHERE server_id=?""",
+                    (_now(), (error_type or "RemoteError")[:120], _now(), server_id),
+                )
+                return
+            if row["state"] == "half_open" and row["probe_owner"] != probe_owner:
+                return
+            failures = row["failure_count"] + 1
+            should_open = row["state"] == "half_open" or failures >= self.circuit_failure_threshold
+            db.execute(
+                """UPDATE mcp_server_circuits SET state=?,failure_count=?,opened_at=?,
+                   retry_after=?,probe_owner=NULL,probe_expires_at=NULL,last_failure_at=?,
+                   last_error_type=?,updated_at=? WHERE server_id=?""",
+                ("open" if should_open else "closed", failures,
+                 now if should_open else row["opened_at"],
+                 now + self.circuit_cooldown_seconds if should_open else None,
+                 _now(), (error_type or "RemoteError")[:120], _now(), server_id),
+            )
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=30)
@@ -528,10 +662,13 @@ class MCPServerRegistry:
                 if not token:
                     raise PermissionError("Configured MCP credential is unavailable.")
             started = time.monotonic()
+            probe_owner = self.begin_server_call(server_id)
+            probe_started = True
             async def probe():
                 async with client_factory(server.endpoint, bearer_token=token) as client:
                     return await client.discover()
-            details = asyncio.run(probe())
+            details = asyncio.run(_safe_mcp_read(probe))
+            self.finish_server_call(server_id, success=True, probe_owner=probe_owner)
             latency = max(0, int((time.monotonic() - started) * 1000))
             result = self.record_connection_check(server_id, status="online", latency_ms=latency)
             result.update({
@@ -542,6 +679,11 @@ class MCPServerRegistry:
             })
             return result
         except Exception as exc:
+            if locals().get("probe_started", False):
+                self.finish_server_call(
+                    server_id, success=False, probe_owner=probe_owner,
+                    error_type=type(exc).__name__,
+                )
             latency = max(0, int((time.monotonic() - started) * 1000)) if "started" in locals() else None
             message = f"{type(exc).__name__}: {str(exc)[:400]}"
             result = self.record_connection_check(
@@ -624,9 +766,19 @@ class MCPServerRegistry:
                 return await client.discover()
 
         started_at = _now()
+        probe_owner = None
+        probe_started = False
         try:
-            discovered = asyncio.run(fetch())
+            probe_owner = self.begin_server_call(server_id)
+            probe_started = True
+            discovered = asyncio.run(_safe_mcp_read(fetch))
+            self.finish_server_call(server_id, success=True, probe_owner=probe_owner)
         except Exception as exc:
+            if probe_started:
+                self.finish_server_call(
+                    server_id, success=False, probe_owner=probe_owner,
+                    error_type=type(exc).__name__,
+                )
             completed_at = _now()
             error = f"{type(exc).__name__}: {str(exc)[:400]}".replace("\\n", " ")
             with self._connect() as db:
@@ -806,6 +958,10 @@ class MCPServerRegistry:
         return [dict(row) for row in rows]
 
 
+class MCPServerCircuitOpen(RuntimeError):
+    """Raised when the server circuit is open or its single probe is in progress."""
+
+
 class _Connection:
     """Small sqlite connection context that commits or rolls back and always closes."""
     def __init__(self, db):
@@ -864,15 +1020,27 @@ class MCPToolGovernance:
                         raise PermissionError("Remote MCP tool is no longer approved.")
                     if not self.registry.principal_has_tool_grant(tool.id, _vmt_principal):
                         raise PermissionError("Principal no longer has a grant for this MCP tool.")
-                    async def run():
-                        token = None
-                        if current_server.auth_mode == "bearer":
-                            token = self.credential_resolver(current_server.credential_ref)
-                            if not token:
-                                raise PermissionError("Configured MCP credential is unavailable.")
-                        async with factory(current_server.endpoint, bearer_token=token) as client:
-                            return await client.call_tool(current_tool.remote_name, arguments)
-                    result = asyncio.run(run())
+                    token = None
+                    if current_server.auth_mode == "bearer":
+                        token = self.credential_resolver(current_server.credential_ref)
+                        if not token:
+                            raise PermissionError("Configured MCP credential is unavailable.")
+                    probe_owner = self.registry.begin_server_call(current_server.id)
+                    try:
+                        async def run():
+                            async with factory(current_server.endpoint, bearer_token=token) as client:
+                                return await client.call_tool(current_tool.remote_name, arguments)
+                        result = asyncio.run(run())
+                    except Exception as remote_error:
+                        self.registry.finish_server_call(
+                            current_server.id, success=False, probe_owner=probe_owner,
+                            error_type=type(remote_error).__name__,
+                        )
+                        raise
+                    else:
+                        self.registry.finish_server_call(
+                            current_server.id, success=True, probe_owner=probe_owner,
+                        )
                 if getattr(result, "is_error", False):
                     raise RuntimeError("Remote MCP tool returned an error.")
                 content = getattr(result, "content", None)

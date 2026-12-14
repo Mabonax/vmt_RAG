@@ -10,10 +10,13 @@ The repository is an actively developed foundation, not a certified production
 service. The API has bearer-token protection, readiness checks, a managed document
 registry, durable ingestion queue, version history, archive lifecycle and
 per-document read ACLs. Retrieval filters the allowed source set before
-semantic/BM25 ranking and before evidence enters model context. Production
-deployment still requires environment-specific security review, TLS/reverse
-proxy, backups, monitoring, institutional identity integration and real-model
-acceptance tests.
+semantic/BM25 ranking and before evidence enters model context. The MCP governance
+layer includes institutional identity/secret-manager adapters, approval workflows,
+egress controls and operational telemetry. Production deployment still requires
+security review, enforced network policy, tenant isolation, backup/restore drills,
+centralized monitoring and institutional acceptance testing. See
+[the enterprise AI readiness audit](docs/ENTERPRISE_READINESS_AUDIT.md) for
+current maturity, critical findings and production acceptance gates.
 
 ## Requirements
 
@@ -112,7 +115,7 @@ uv pip install -r requirements-evaluation.txt
 - Docling is currently an extraction adapter; it is not yet wired into the canonical page-provenance indexer.
 - LangGraph accepts host-provided functions and does not grant arbitrary shell or filesystem access.
 - MCP SDK v2 exposes ACL-filtered tools, resources and prompts over STDIO or authenticated Streamable HTTP.
-- The outbound MCP registry stores approved servers and discovered tool schemas. Servers and tools require separate administrator approval; tool access is granted to individual VMT principals. Admin routes are under `/v1/mcp`; see `docs/MCP_GOVERNANCE.md`.
+- The outbound MCP registry stores approved servers and discovered tool schemas. Servers and tools require separate administrator approval; tool access is granted to individual VMT principals. Same-host API workers sharing the local SQLite registry coordinate tool calls and revocation through durable execution leases; persisted per-server circuit breakers contain repeated remote failures. Admin routes are under `/v1/mcp`; see `docs/MCP_GOVERNANCE.md`. Run `python -m vmt_intelligence.mcp_monitor` from an external scheduler for periodic approved-server health checks.
 - faster-whisper defaults to CPU/int8.
 - Video analysis can optionally combine sampled vision frames, OCR and speech segments. Install FFmpeg/ffprobe on the host, `requirements-video.txt` and `requirements-speech.txt`, then set `VMT_ENABLE_SPEECH=1`; send `include_audio=true` to `POST /v1/video/analyze`.
 - Managed multimodal ingestion: administrative `POST /v1/media/ingest` converts image/audio/video uploads into provenance-bearing Markdown evidence, then queues the generated record in the existing document lifecycle for ACL-controlled RAG indexing. Original media is deleted after processing.

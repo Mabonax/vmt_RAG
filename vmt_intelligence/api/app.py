@@ -1014,6 +1014,14 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                       "# TYPE vmt_mcp_tools gauge"])
         for state in ("pending", "approved", "revoked", "disabled"):
             lines.append(f'vmt_mcp_tools{{status="{state}"}} {sum(1 for item in tools if item.status == state)}')
+        lines.extend(["# HELP vmt_mcp_server_circuit_open Whether an MCP server circuit is open (1) or not (0).",
+                      "# TYPE vmt_mcp_server_circuit_open gauge"])
+        circuits = [mcp_servers.circuit_status(item.id) for item in servers]
+        for circuit in circuits:
+            lines.append(
+                f'vmt_mcp_server_circuit_open{{server_id="{circuit["server_id"]}"}} '
+                f'{1 if circuit["state"] == "open" else 0}'
+            )
         lines.extend(["# HELP vmt_mcp_http_requests_total MCP management API requests by method and status.",
                       "# TYPE vmt_mcp_http_requests_total counter"])
         for (method, status), count in sorted(request_counts.items()):
@@ -1027,6 +1035,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         return JSONResponse({"servers": len(servers), "tools": len(tools),
                              "pending_servers": sum(1 for x in servers if x.status == "pending"),
                              "pending_tools": sum(1 for x in tools if x.status == "pending"),
+                             "circuits": circuits,
                              "http_requests": [{"method": k[0], "status": k[1], "count": v}
                                                for k, v in sorted(request_counts.items())],
                              "invocations": invocations,
@@ -1118,6 +1127,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             "last_latency_ms": item.last_latency_ms,
             "last_discovered_at": item.last_discovered_at,
             "last_error": item.last_error,
+            "circuit": mcp_servers.circuit_status(server_id),
         }
 
     @app.post("/v1/mcp/servers/{server_id}/test-connection", dependencies=[Depends(authorize_admin)])

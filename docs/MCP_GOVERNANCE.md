@@ -222,4 +222,24 @@ The admin-authenticated \`GET /v1/mcp/metrics\` endpoint returns server/tool lif
 - Enforce outbound firewall/proxy policy at the host or container boundary.
 - Run the opt-in live MCP acceptance suite against a non-production representative server.
 - Scrape metrics into Prometheus or an equivalent backend and configure actionable alert routes.
-- Keep the existing single-worker restriction until distributed execution leases and cross-worker revocation/drain coordination are implemented.
+- MCP tool invocations and grant/revoke/disable operations now share a SQLite execution lease, coordinating workers that share the same local registry database. Configure `VMT_MCP_LEASE_SECONDS` (default 90; must exceed the 30-second tool execution limit) and `VMT_MCP_LEASE_WAIT_SECONDS` (default 45). The lease expires after a worker crash so another worker can recover. This backend is for multiple processes on one host with a local SQLite volume; SQLite WAL is not a supported multi-host coordination mechanism. Keep deployments single-host until PostgreSQL advisory locks or a dedicated distributed lease service, fencing/renewal guarantees and multi-host failure tests are implemented.
+
+
+### Cross-worker execution coordination (Phase 5 foundation)
+
+The MCP registry now creates a durable `mcp_execution_leases` table. Every remote invocation and every grant/revoke/tool-disable/server-disable drain operation acquires the same per-tool lease after taking its local re-entrant lock. This extends the existing drain guarantee across API worker processes that share the same local SQLite database. Lease acquisition is transactional, bounded by a wait timeout, and owner-checked on release; expired leases can be reclaimed after a worker crash.
+
+This is deliberately a **same-host multi-process** capability, not a claim of multi-host distributed locking. SQLite WAL databases must live on a supported local filesystem and must not be shared across hosts over NFS/SMB. The lease duration defaults to 90 seconds, above the current 30-second MCP tool timeout. If tool execution timeouts are increased, the lease duration must be increased accordingly. Before multi-host production deployment, replace this backend with PostgreSQL advisory/row locks or a dedicated lease service that provides renewal and fencing tokens, then test worker crashes, network partitions and concurrent revocation.
+
+
+### Circuit breaker and scheduled health monitoring
+
+The MCP registry persists per-server circuit state in SQLite. The default policy opens a server circuit after five consecutive remote failures, blocks new calls during a 30-second cooldown, and permits one cross-worker half-open probe after the cooldown. A successful probe closes the circuit; a failed probe reopens it. Configure `VMT_MCP_CIRCUIT_FAILURE_THRESHOLD` and `VMT_MCP_CIRCUIT_COOLDOWN_SECONDS`. The circuit is applied to tool calls, discovery and connection tests. Bounded retries (default two attempts, maximum three) apply only to idempotent discovery and connection-health reads for transient connection, timeout and OS transport errors. Configure `VMT_MCP_SAFE_READ_RETRY_ATTEMPTS`. Automatic retries are intentionally not applied to remote tool invocations because an ambiguous timeout can occur after a remote side effect; retrying a write operation could duplicate it. Idempotency keys and per-tool retry contracts must be designed before enabling tool retries.
+
+The one-shot monitor command is `python -m vmt_intelligence.mcp_monitor`. It checks approved servers, records health through the existing registry and sends a minimal HTTPS webhook event on failure. Run it from an external scheduler (systemd timer, cron with `flock`, or Kubernetes CronJob) rather than starting a polling loop in every API worker. Example host cron entry, assuming the project virtual environment is at `/opt/vmt/.venv`:
+
+```cron
+*/5 * * * * cd /opt/vmt && flock -n /run/lock/vmt-mcp-health.lock .venv/bin/python -m vmt_intelligence.mcp_monitor >> /var/log/vmt-mcp-health.log 2>&1
+```
+
+The monitor exits non-zero if any approved server is not online. It does not auto-disable servers, change approvals, or retry tool actions. Alert delivery is best-effort; configure independent monitoring of the monitor's exit status and log.
