@@ -180,7 +180,7 @@ class MCPServerRegistry:
         if not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
             raise ValueError("MCP endpoint must have a host and no embedded credentials or fragment.")
         host = parsed.hostname.lower().strip(".")
-        if self.allowed_hosts and host not in self.allowed_hosts and host not in {"127.0.0.1", "localhost", "::1"}:
+        if host not in {"127.0.0.1", "localhost", "::1"} and host not in self.allowed_hosts:
             raise PermissionError("MCP endpoint host is not in the configured allowlist.")
         if parsed.port and not 1 <= parsed.port <= 65535:
             raise ValueError("MCP endpoint port is invalid.")
@@ -195,7 +195,7 @@ class MCPServerRegistry:
             raise ValueError("Only Streamable HTTP is supported for centrally registered remote servers.")
         if auth_mode not in {"none", "bearer"}:
             raise ValueError("auth_mode must be none or bearer.")
-        if auth_mode == "bearer" and (not credential_ref or not _NAME.fullmatch(credential_ref)):
+        if auth_mode == "bearer" and (not credential_ref or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}", credential_ref)):
             raise ValueError("Bearer authentication requires a credential vault reference.")
         if auth_mode == "none" and credential_ref:
             raise ValueError("Do not attach a credential reference to an unauthenticated server.")
@@ -309,7 +309,7 @@ class MCPServerRegistry:
                     db.execute(
                         """INSERT INTO mcp_tools
                         (id,server_id,remote_name,exposed_name,description,input_schema,status,risk,permissions,discovered_at)
-                        VALUES(?,?,?,?,?,?,'pending','external',?,?,?)""",
+                        VALUES(?,?,?,?,?,?,'pending','external',?,?)""",
                         (tool_id, server_id, remote_name, exposed_name, description,
                          json.dumps(schema, sort_keys=True), json.dumps([f"mcp:server:{server_id}", f"mcp:tool:{tool_id}"]), now),
                     )
@@ -320,6 +320,40 @@ class MCPServerRegistry:
             self._audit(db, actor, "server.discover", "server", server_id,
                         f"Discovered {len(results)} candidate tool(s); candidates require individual approval.")
         return results
+
+    def discover_server(self, server_id: str, *, actor: str,
+                        credential_resolver: Callable[[str], str] | None = None,
+                        client_factory: Callable[..., Any] | None = None) -> list[MCPToolRecord]:
+        """Connect to an approved server and persist its advertised tools as pending candidates."""
+        server = self.get_server(server_id)
+        if server is None or server.status != "approved":
+            raise PermissionError("Only an approved MCP server may be discovered.")
+        if client_factory is None:
+            from vmt_intelligence.mcp_client import MCPRemoteClient
+            client_factory = MCPRemoteClient
+        token = None
+        if server.auth_mode == "bearer":
+            token = (credential_resolver or (lambda _ref: None))(server.credential_ref)
+            if not token:
+                raise PermissionError("Configured MCP credential is unavailable.")
+
+        async def fetch():
+            async with client_factory(server.endpoint, bearer_token=token) as client:
+                return await client.discover()
+
+        discovered = asyncio.run(fetch())
+        advertised = discovered.get("tools", [])
+        normalized = []
+        for item in advertised:
+            if isinstance(item, dict):
+                normalized.append(item)
+            else:
+                normalized.append({
+                    "name": getattr(item, "name", None),
+                    "description": getattr(item, "description", ""),
+                    "inputSchema": getattr(item, "inputSchema", None),
+                })
+        return self.record_discovery(server_id, normalized, actor=actor)
 
     def list_tools(self, *, server_id: str | None = None, status: str | None = None) -> list[MCPToolRecord]:
         query, args, where = "SELECT * FROM mcp_tools", [], []
@@ -414,14 +448,23 @@ class MCPToolGovernance:
             factory = self.client_factory
 
         def invoke(**arguments):
+            # Re-check policy on every call so disablement/revocation takes effect
+            # even when an agent still holds an older ToolSpec snapshot.
+            current_server = self.registry.get_server(tool.server_id)
+            current_tool = next((item for item in self.registry.list_tools(server_id=tool.server_id)
+                                 if item.id == tool.id), None)
+            if current_server is None or current_server.status != "approved":
+                raise PermissionError("Remote MCP server is no longer approved.")
+            if current_tool is None or current_tool.status != "approved":
+                raise PermissionError("Remote MCP tool is no longer approved.")
             async def run():
                 token = None
                 if server.auth_mode == "bearer":
-                    token = self.credential_resolver(server.credential_ref)
+                    token = self.credential_resolver(current_server.credential_ref)
                     if not token:
                         raise PermissionError("Configured MCP credential is unavailable.")
-                async with factory(server.endpoint, bearer_token=token) as client:
-                    return await client.call_tool(tool.remote_name, arguments)
+                async with factory(current_server.endpoint, bearer_token=token) as client:
+                    return await client.call_tool(current_tool.remote_name, arguments)
             # ToolExecutor invokes handlers in its bounded worker thread.
             result = asyncio.run(run())
             if getattr(result, "is_error", False):
