@@ -994,6 +994,63 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.get("/v1/mcp/approvals", dependencies=[Depends(authorize_admin)])
+    def list_mcp_approval_queue():
+        return mcp_servers.approval_queue()
+
+    @app.get("/v1/mcp/servers/{server_id}/health", dependencies=[Depends(authorize_admin)])
+    def get_mcp_server_health(server_id: str):
+        item = mcp_servers.get_server(server_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="Unknown MCP server.")
+        return {
+            "server_id": item.id, "status": item.status,
+            "connection_status": item.connection_status,
+            "last_checked_at": item.last_checked_at,
+            "last_latency_ms": item.last_latency_ms,
+            "last_discovered_at": item.last_discovered_at,
+            "last_error": item.last_error,
+        }
+
+    @app.post("/v1/mcp/servers/{server_id}/test-connection", dependencies=[Depends(authorize_admin)])
+    def test_mcp_server_connection(server_id: str):
+        try:
+            return mcp_servers.test_connection(
+                server_id, credential_resolver=mcp_credential_resolver,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/v1/mcp/servers/{server_id}/discovery-history", dependencies=[Depends(authorize_admin)])
+    def get_mcp_discovery_history(server_id: str, limit: int = 50):
+        if mcp_servers.get_server(server_id) is None:
+            raise HTTPException(status_code=404, detail="Unknown MCP server.")
+        return {"history": mcp_servers.discovery_history(server_id, limit=limit)}
+
+    @app.get("/v1/mcp/tools/{tool_id}/schema-versions", dependencies=[Depends(authorize_admin)])
+    def get_mcp_tool_schema_versions(tool_id: str):
+        if not any(item.id == tool_id for item in mcp_servers.list_tools()):
+            raise HTTPException(status_code=404, detail="Unknown MCP tool.")
+        return {"versions": mcp_servers.schema_versions(tool_id)}
+
+    @app.get("/v1/mcp/principals", dependencies=[Depends(authorize_admin)])
+    def list_mcp_principals():
+        return {"principals": mcp_servers.principals()}
+
+    @app.get("/v1/mcp/principals/{principal}/grants", dependencies=[Depends(authorize_admin)])
+    def list_mcp_principal_grants(principal: str):
+        return {
+            "principal": principal,
+            "grants": mcp_servers.principal_grants(principal),
+            "permissions": sorted(mcp_servers.permissions_for_principal(principal)),
+        }
+
+    @app.get("/v1/mcp/grants", dependencies=[Depends(authorize_admin)])
+    def list_mcp_grants(principal: str | None = None):
+        return {"grants": mcp_servers.principal_grants(principal)}
+
     @app.get("/v1/mcp/tools", dependencies=[Depends(authorize_admin)])
     def list_mcp_tools(server_id: str | None = None, status: str | None = None):
         return {"tools": [asdict(item) for item in mcp_servers.list_tools(
