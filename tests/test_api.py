@@ -58,6 +58,56 @@ class ApiSecurityTests(unittest.TestCase):
         store.complete_job(job["id"], "demo-doc")
         return store
 
+    def test_mcp_registry_admin_workflow_and_principal_grant(self):
+        import tempfile
+        from pathlib import Path
+        from vmt_intelligence.mcp_governance import MCPServerRegistry
+        with tempfile.TemporaryDirectory() as folder:
+            registry = MCPServerRegistry(
+                Path(folder) / "mcp.sqlite3", allowed_hosts={"approved.example.org"},
+            )
+            client = TestClient(create_app(
+                engine=FakeEngine(), api_token="user-token", admin_token="admin-token",
+                mcp_registry=registry,
+            ))
+            user = {"Authorization": "Bearer user-token"}
+            admin = {"Authorization": "Bearer admin-token"}
+            denied = client.get("/v1/mcp/servers", headers=user)
+            self.assertEqual(denied.status_code, 401)
+
+            registered = client.post("/v1/mcp/servers", headers=admin, json={
+                "server_id": "research", "name": "Research MCP",
+                "endpoint": "https://approved.example.org/mcp",
+            })
+            self.assertEqual(registered.status_code, 201)
+            approved = client.post("/v1/mcp/servers/research/approve", headers=admin,
+                                   json={"reason": "Security review passed."})
+            self.assertEqual(approved.status_code, 200)
+
+            discovered = registry.record_discovery("research", [{
+                "name": "lookup", "description": "Search research records",
+                "inputSchema": {"type": "object", "properties": {
+                    "query": {"type": "string", "maxLength": 200}
+                }, "required": ["query"]},
+            }], actor="scanner")
+            tool_id = discovered[0].id
+            pending = client.get("/v1/mcp/tools?status=pending", headers=admin)
+            self.assertEqual(pending.status_code, 200)
+            self.assertEqual(pending.json()["tools"][0]["status"], "pending")
+
+            tool_approval = client.post(f"/v1/mcp/tools/{tool_id}/approve", headers=admin,
+                json={"reason": "Read-only lookup approved.", "risk": "external"})
+            self.assertEqual(tool_approval.status_code, 200)
+            grant = client.post(f"/v1/mcp/tools/{tool_id}/grant", headers=admin,
+                json={"principal": "analyst", "reason": "Analyst role requires this lookup."})
+            self.assertEqual(grant.status_code, 200)
+            self.assertIn(f"mcp:tool:{tool_id}", registry.permissions_for_principal("analyst"))
+
+            revoke = client.post(f"/v1/mcp/tools/{tool_id}/revoke", headers=admin,
+                json={"reason": "Integration test cleanup."})
+            self.assertEqual(revoke.status_code, 200)
+            self.assertEqual(registry.permissions_for_principal("analyst"), set())
+
     def test_health_is_public_and_has_request_id(self):
         client = TestClient(create_app(engine=FakeEngine(), api_token="secret"))
         response = client.get("/health")
