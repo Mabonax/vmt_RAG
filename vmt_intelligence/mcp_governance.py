@@ -40,55 +40,98 @@ def _json_object(value: Any, label: str) -> dict:
 
 
 def _validate_schema(schema: dict, *, depth: int = 0) -> dict:
-    """Accept a deliberately bounded JSON Schema subset for safe tool projection."""
+    """Validate and normalize a deliberately small, fail-closed JSON Schema subset."""
     if depth > 8:
         raise ValueError("Tool schema nesting exceeds the supported depth.")
     _json_object(schema, "Tool schema")
-    if schema.get("type") != "object":
-        raise ValueError("MCP tool input schema must have object type.")
+    allowed = {"type", "properties", "required", "additionalProperties"}
+    if set(schema) - allowed or schema.get("type") != "object":
+        raise ValueError("Tool input schema must be an object using supported keywords only.")
     properties = schema.get("properties", {})
     required = schema.get("required", [])
     if not isinstance(properties, dict) or len(properties) > 64:
         raise ValueError("Tool schema has invalid or excessive properties.")
-    if not isinstance(required, list) or any(not isinstance(x, str) for x in required):
-        raise ValueError("Tool schema required must be a string array.")
+    if (not isinstance(required, list) or len(required) != len(set(required))
+            or any(not isinstance(x, str) for x in required)):
+        raise ValueError("Tool schema required must be a unique string array.")
     if set(required) - set(properties):
         raise ValueError("Tool schema requires an undefined property.")
-    clean = {"type": "object", "properties": {}, "required": required,
+    if schema.get("additionalProperties", False) is not False:
+        raise ValueError("Additional properties must be disabled explicitly.")
+    clean = {"type": "object", "properties": {}, "required": list(required),
              "additionalProperties": False}
     for name, rule in properties.items():
         if not isinstance(name, str) or not _NAME.fullmatch(name):
             raise ValueError("Tool schema contains an invalid property name.")
-        if not isinstance(rule, dict):
-            raise ValueError("Tool property schema must be an object.")
-        kind = rule.get("type")
-        if kind not in {"string", "integer", "number", "boolean", "object", "array"}:
-            raise ValueError(f"Unsupported schema type for property {name}.")
-        allowed = {"type", "description", "enum", "minLength", "maxLength",
-                   "minimum", "maximum", "maxItems", "items", "properties",
-                   "required", "additionalProperties"}
-        if set(rule) - allowed:
-            raise ValueError(f"Tool property {name} uses unsupported schema keywords.")
-        item = {key: rule[key] for key in ("type", "description", "enum", "minLength",
-                "maxLength", "minimum", "maximum", "maxItems") if key in rule}
-        if "description" in item and (not isinstance(item["description"], str) or len(item["description"]) > 1000):
-            raise ValueError("Tool property description is invalid.")
-        if "enum" in item:
-            if not isinstance(item["enum"], list) or len(item["enum"]) > 100:
-                raise ValueError("Tool property enum is invalid.")
-        if kind == "object":
-            nested = dict(rule)
-            nested.setdefault("properties", {})
-            item.update(_validate_schema(nested, depth=depth + 1))
-        elif kind == "array":
-            child = rule.get("items")
-            if not isinstance(child, dict) or child.get("type") not in {"string", "integer", "number", "boolean"}:
-                raise ValueError("Only primitive array items are supported for remote tools.")
-            item["items"] = {k: child[k] for k in ("type", "enum", "minimum", "maximum", "minLength", "maxLength") if k in child}
-            item["maxItems"] = min(int(rule.get("maxItems", 50)), 50)
-        clean["properties"][name] = item
+        clean["properties"][name] = _validate_property_schema(rule, name, depth)
     return clean
 
+
+def _validate_property_schema(rule: dict, name: str, depth: int) -> dict:
+    if not isinstance(rule, dict):
+        raise ValueError(f"Tool property {name} schema must be an object.")
+    kind = rule.get("type")
+    if kind not in {"string", "integer", "number", "boolean", "object", "array"}:
+        raise ValueError(f"Unsupported schema type for property {name}.")
+    allowed = {"type", "description", "enum", "minLength", "maxLength",
+               "minimum", "maximum", "maxItems", "items", "properties",
+               "required", "additionalProperties"}
+    if set(rule) - allowed:
+        raise ValueError(f"Tool property {name} uses unsupported schema keywords.")
+    item = {"type": kind}
+    if "description" in rule:
+        if not isinstance(rule["description"], str) or len(rule["description"]) > 1000:
+            raise ValueError("Tool property description is invalid.")
+        item["description"] = rule["description"]
+    if "enum" in rule:
+        values = rule["enum"]
+        if not isinstance(values, list) or not values or len(values) > 100:
+            raise ValueError("Tool property enum is invalid.")
+        try:
+            json.dumps(values, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Tool property enum must contain finite JSON values.") from exc
+        item["enum"] = values
+    for key in ("minLength", "maxLength", "maxItems"):
+        if key in rule:
+            value = rule[key]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"Tool property {key} must be a non-negative integer.")
+            item[key] = value
+    for key in ("minimum", "maximum"):
+        if key in rule:
+            value = rule[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not __import__("math").isfinite(value):
+                raise ValueError(f"Tool property {key} must be a finite number.")
+            item[key] = value
+    if item.get("minLength", 0) > item.get("maxLength", 2**31):
+        raise ValueError("Tool property string length bounds are inconsistent.")
+    if item.get("minimum", float("-inf")) > item.get("maximum", float("inf")):
+        raise ValueError("Tool property numeric bounds are inconsistent.")
+    if kind in {"string", "boolean"} and any(k in rule for k in ("minimum", "maximum", "maxItems", "items", "properties", "required")):
+        raise ValueError(f"Unsupported constraints for {kind} property {name}.")
+    if kind in {"integer", "number"} and any(k in rule for k in ("minLength", "maxLength", "maxItems", "items", "properties", "required")):
+        raise ValueError(f"Unsupported constraints for numeric property {name}.")
+    if kind == "object":
+        nested = _validate_schema({
+            "type": "object",
+            "properties": rule.get("properties", {}),
+            "required": rule.get("required", []),
+            "additionalProperties": rule.get("additionalProperties", False),
+        }, depth=depth + 1)
+        item.update(nested)
+    if kind == "array":
+        child = rule.get("items")
+        if not isinstance(child, dict) or child.get("type") not in {"string", "integer", "number", "boolean"}:
+            raise ValueError("Only primitive array items are supported for remote tools.")
+        child_allowed = {"type", "enum", "minimum", "maximum", "minLength", "maxLength"}
+        if set(child) - child_allowed:
+            raise ValueError("Array item schema uses unsupported keywords.")
+        item["items"] = _validate_property_schema(child, f"{name}[]", depth + 1)
+        item["maxItems"] = min(rule.get("maxItems", 50), 50)
+        if isinstance(rule.get("maxItems", 50), bool) or not isinstance(rule.get("maxItems", 50), int) or rule.get("maxItems", 50) < 0:
+            raise ValueError("Array maxItems must be a non-negative integer.")
+    return item
 
 @dataclass(frozen=True)
 class MCPServerRecord:
