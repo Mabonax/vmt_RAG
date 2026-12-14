@@ -581,7 +581,25 @@ class MCPServerRegistry:
             async with client_factory(server.endpoint, bearer_token=token) as client:
                 return await client.discover()
 
-        discovered = asyncio.run(fetch())
+        started_at = _now()
+        try:
+            discovered = asyncio.run(fetch())
+        except Exception as exc:
+            completed_at = _now()
+            error = f"{type(exc).__name__}: {str(exc)[:400]}".replace("\\n", " ")
+            with self._connect() as db:
+                db.execute(
+                    """INSERT INTO mcp_discovery_runs
+                       (server_id,actor,status,started_at,completed_at,tools_seen,error)
+                       VALUES(?,?,'failed',?,?,0,?)""",
+                    (server_id, actor, started_at, completed_at, error),
+                )
+                db.execute(
+                    "UPDATE mcp_servers SET last_error=?,updated_at=? WHERE id=?",
+                    (error[:500], completed_at, server_id),
+                )
+                self._audit(db, actor, "server.discover.failed", "server", server_id, error)
+            raise
         advertised = discovered.get("tools", [])
         normalized = []
         for item in advertised:
