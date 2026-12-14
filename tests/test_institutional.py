@@ -29,3 +29,53 @@ class VaultCredentialResolverTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_jwks_jwt_signature_issuer_audience_and_roles(self):
+        import time
+        import jwt
+        from types import SimpleNamespace
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        public_key = private_key.public_key()
+
+        class FakeJwks:
+            def __init__(self, *_args, **_kwargs):
+                pass
+            def get_signing_key_from_jwt(self, _token):
+                return SimpleNamespace(key=public_key)
+
+        now = int(time.time())
+        claims = {
+            "sub": "finance.analyst", "roles": ["vmt-user", "vmt-admin"],
+            "iss": "https://identity.example.org/", "aud": "vmt-intelligence",
+            "iat": now, "exp": now + 300,
+        }
+        token = jwt.encode(claims, private_key, algorithm="RS256")
+        with patch("jwt.PyJWKClient", FakeJwks):
+            from vmt_intelligence.institutional import InstitutionalIdentityProvider
+            provider = InstitutionalIdentityProvider(
+                jwks_url="https://identity.example.org/.well-known/jwks.json",
+                issuer="https://identity.example.org/", audience="vmt-intelligence",
+            )
+            principal, roles = provider.authenticate(token)
+        self.assertEqual(principal, "finance.analyst")
+        self.assertTrue(provider.is_admin(roles))
+
+    def test_vault_reference_can_be_registered_as_mcp_credential(self):
+        from pathlib import Path
+        import tempfile
+        from vmt_intelligence.mcp_governance import MCPServerRegistry
+        with tempfile.TemporaryDirectory() as folder:
+            registry = MCPServerRegistry(
+                Path(folder) / "vault-ref.sqlite3",
+                allowed_hosts={"approved.example.org"},
+            )
+            server = registry.register_server(
+                server_id="secure", name="secure",
+                endpoint="https://approved.example.org/mcp",
+                created_by="admin", auth_mode="bearer",
+                credential_ref="vault:kv/data/mcp/research#token",
+            )
+        self.assertEqual(server.credential_ref, "vault:kv/data/mcp/research#token")
