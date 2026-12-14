@@ -14,6 +14,8 @@ import re
 import sqlite3
 import hashlib
 import time
+import ipaddress
+import socket
 from pathlib import Path
 from threading import RLock
 from typing import Any, Callable
@@ -143,6 +145,26 @@ def _validate_property_schema(rule: dict, name: str, depth: int) -> dict:
         item["maxItems"] = min(max_items, 50)
     return item
 
+
+
+def _validate_egress_endpoint(endpoint: str, *, enforce_dns: bool = False) -> None:
+    """Reject DNS answers that point at non-public address space in strict DNS mode."""
+    parsed = urlsplit(endpoint)
+    host = parsed.hostname
+    if not host:
+        raise PermissionError("MCP endpoint has no valid hostname.")
+    if not enforce_dns:
+        return
+    try:
+        answers = {item[4][0].split("%", 1)[0] for item in socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)}
+        if not answers:
+            raise PermissionError("MCP endpoint did not resolve to an address.")
+        for address in answers:
+            if not ipaddress.ip_address(address).is_global:
+                raise PermissionError("MCP endpoint resolves to a non-public address blocked by egress policy.")
+    except socket.gaierror as exc:
+        raise PermissionError("MCP endpoint DNS resolution failed under strict egress policy.") from exc
+
 @dataclass(frozen=True)
 class MCPServerRecord:
     id: str
@@ -184,6 +206,7 @@ class MCPServerRegistry:
         self.path = Path(database)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.allowed_hosts = {host.lower().strip(".") for host in (allowed_hosts or set())}
+        self.enforce_dns_egress = os.getenv("VMT_MCP_EGRESS_ENFORCE_DNS", "0").strip() == "1"
         self._policy_lock_guard = RLock()
         self._execution_locks: dict[str, RLock] = {}
         with self._connect() as db:
@@ -325,6 +348,13 @@ class MCPServerRegistry:
             approved_by=row["approved_by"], approved_at=row["approved_at"],
         )
 
+    def check_egress(self, endpoint: str) -> None:
+        parsed = urlsplit(endpoint)
+        host = (parsed.hostname or "").lower().strip(".")
+        if host not in self.allowed_hosts:
+            raise PermissionError("MCP endpoint host is not on the exact allowlist.")
+        _validate_egress_endpoint(endpoint, enforce_dns=self.enforce_dns_egress)
+
     def get_server(self, server_id: str) -> MCPServerRecord | None:
         with self._connect() as db:
             row = db.execute("SELECT * FROM mcp_servers WHERE id=?", (server_id,)).fetchone()
@@ -371,6 +401,7 @@ class MCPServerRegistry:
         server = self.get_server(server_id)
         if server is None or server.status != "approved":
             raise PermissionError("Only an approved MCP server may be discovered.")
+        self.check_egress(server.endpoint)
         if len(tools) > 200:
             raise ValueError("MCP server advertised too many tools.")
         now = _now()
@@ -476,6 +507,7 @@ class MCPServerRegistry:
             raise ValueError("Unknown MCP server.")
         if server.status != "approved":
             raise PermissionError("Only an approved MCP server can be connection-tested.")
+        self.check_egress(server.endpoint)
         if client_factory is None:
             from vmt_intelligence.mcp_client import MCPRemoteClient
             client_factory = MCPRemoteClient
@@ -773,6 +805,7 @@ class MCPToolGovernance:
                 current_server = self.registry.get_server(tool.server_id)
                 current_tool = next((item for item in self.registry.list_tools(server_id=tool.server_id)
                                      if item.id == tool.id), None)
+                self.registry.check_egress(current_server.endpoint if current_server else "")
                 if current_server is None or current_server.status != "approved":
                     raise PermissionError("Remote MCP server is no longer approved.")
                 if current_tool is None or current_tool.status != "approved":
