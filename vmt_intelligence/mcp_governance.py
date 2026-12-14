@@ -420,13 +420,146 @@ class MCPServerRegistry:
                         (tool_id, server_id, remote_name, exposed_name, description,
                          json.dumps(schema, sort_keys=True), json.dumps([f"mcp:server:{server_id}", f"mcp:tool:{tool_id}"]), now),
                     )
+                version_payload = json.dumps({"schema": schema, "description": description}, sort_keys=True, separators=(",", ":"))
+                schema_hash = hashlib.sha256(version_payload.encode("utf-8")).hexdigest()
+                current_version = db.execute(
+                    "SELECT version FROM mcp_tool_schema_versions WHERE tool_id=? AND schema_hash=?",
+                    (tool_id, schema_hash),
+                ).fetchone()
+                if current_version is None:
+                    next_version = db.execute(
+                        "SELECT COALESCE(MAX(version),0)+1 AS version FROM mcp_tool_schema_versions WHERE tool_id=?",
+                        (tool_id,),
+                    ).fetchone()["version"]
+                    db.execute(
+                        """INSERT INTO mcp_tool_schema_versions
+                           (tool_id,version,schema_hash,description,input_schema,discovered_at,discovered_by)
+                           VALUES(?,?,?,?,?,?,?)""",
+                        (tool_id, next_version, schema_hash, description,
+                         json.dumps(schema, sort_keys=True), now, actor),
+                    )
                 row = db.execute("SELECT * FROM mcp_tools WHERE id=?", (tool_id,)).fetchone()
                 results.append(self._tool(row))
             db.execute("UPDATE mcp_servers SET last_discovered_at=?,last_error=NULL,updated_at=? WHERE id=?",
                        (now, now, server_id))
+            db.execute(
+                """INSERT INTO mcp_discovery_runs(server_id,actor,status,started_at,completed_at,tools_seen,error)
+                   VALUES(?,?,'success',?,?,?,NULL)""",
+                (server_id, actor, now, now, len(results)),
+            )
             self._audit(db, actor, "server.discover", "server", server_id,
                         f"Discovered {len(results)} candidate tool(s); candidates require individual approval.")
         return results
+
+    def record_connection_check(self, server_id: str, *, status: str, latency_ms: int | None = None,
+                                error: str | None = None) -> dict:
+        if status not in {"online", "offline", "error"}:
+            raise ValueError("Invalid MCP connection status.")
+        checked_at = _now()
+        safe_error = (error or "").replace("\\n", " ")[:500] or None
+        with self._connect() as db:
+            changed = db.execute(
+                """UPDATE mcp_servers SET connection_status=?,last_checked_at=?,
+                   last_latency_ms=?,last_error=?,updated_at=? WHERE id=?""",
+                (status, checked_at, latency_ms, safe_error, checked_at, server_id),
+            ).rowcount
+            if not changed:
+                raise ValueError("Unknown MCP server.")
+            self._audit(db, "system", "server.connection_check", "server", server_id,
+                        f"Connection status: {status}; latency_ms={latency_ms}; error={safe_error or 'none'}")
+        return {"server_id": server_id, "connection_status": status,
+                "last_checked_at": checked_at, "latency_ms": latency_ms, "error": safe_error}
+
+    def test_connection(self, server_id: str, *, credential_resolver=None, client_factory=None) -> dict:
+        server = self.get_server(server_id)
+        if server is None:
+            raise ValueError("Unknown MCP server.")
+        if server.status != "approved":
+            raise PermissionError("Only an approved MCP server can be connection-tested.")
+        if client_factory is None:
+            from vmt_intelligence.mcp_client import MCPRemoteClient
+            client_factory = MCPRemoteClient
+        token = None
+        try:
+            if server.auth_mode == "bearer":
+                token = (credential_resolver or (lambda _ref: None))(server.credential_ref)
+                if not token:
+                    raise PermissionError("Configured MCP credential is unavailable.")
+            started = time.monotonic()
+            async def probe():
+                async with client_factory(server.endpoint, bearer_token=token) as client:
+                    return await client.discover()
+            details = asyncio.run(probe())
+            latency = max(0, int((time.monotonic() - started) * 1000))
+            result = self.record_connection_check(server_id, status="online", latency_ms=latency)
+            result.update({
+                "tools_available": len(details.get("tools", [])),
+                "resources_available": len(details.get("resources", [])),
+                "prompts_available": len(details.get("prompts", [])),
+                "protocol_version": details.get("protocol_version"),
+            })
+            return result
+        except Exception as exc:
+            latency = max(0, int((time.monotonic() - started) * 1000)) if "started" in locals() else None
+            message = f"{type(exc).__name__}: {str(exc)[:400]}"
+            result = self.record_connection_check(
+                server_id, status="offline" if isinstance(exc, (ConnectionError, TimeoutError)) else "error",
+                latency_ms=latency, error=message,
+            )
+            result["error_type"] = type(exc).__name__
+            return result
+
+    def discovery_history(self, server_id: str, *, limit: int = 50) -> list[dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT id,server_id,actor,status,started_at,completed_at,tools_seen,error
+                   FROM mcp_discovery_runs WHERE server_id=? ORDER BY id DESC LIMIT ?""",
+                (server_id, max(1, min(limit, 200))),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def schema_versions(self, tool_id: str) -> list[dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT version,schema_hash,description,input_schema,discovered_at,discovered_by
+                   FROM mcp_tool_schema_versions WHERE tool_id=? ORDER BY version DESC""",
+                (tool_id,),
+            ).fetchall()
+        return [{**dict(row), "input_schema": json.loads(row["input_schema"])} for row in rows]
+
+    def approval_queue(self) -> dict:
+        return {
+            "servers": [asdict(item) for item in self.list_servers() if item.status == "pending"],
+            "tools": [asdict(item) for item in self.list_tools(status="pending")],
+        }
+
+    def principal_grants(self, principal: str | None = None) -> list[dict]:
+        query = """SELECT g.principal,g.tool_id,g.granted_by,g.granted_at,
+                          t.server_id,t.remote_name,t.exposed_name,t.status AS tool_status,
+                          s.status AS server_status
+                   FROM mcp_principal_tool_grants g
+                   JOIN mcp_tools t ON t.id=g.tool_id
+                   JOIN mcp_servers s ON s.id=t.server_id"""
+        args = ()
+        if principal is not None:
+            query += " WHERE g.principal=?"
+            args = (principal,)
+        query += " ORDER BY g.principal,t.server_id,t.remote_name"
+        with self._connect() as db:
+            rows = db.execute(query, args).fetchall()
+        return [dict(row) for row in rows]
+
+    def principals(self) -> list[dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT principal,COUNT(*) AS grant_count,MIN(granted_at) AS first_grant_at,
+                          MAX(granted_at) AS latest_grant_at
+                   FROM mcp_principal_tool_grants GROUP BY principal ORDER BY principal"""
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_servers_with_health(self) -> list[dict]:
+        return [asdict(item) for item in self.list_servers()]
 
     def discover_server(self, server_id: str, *, actor: str,
                         credential_resolver: Callable[[str], str] | None = None,
