@@ -969,6 +969,12 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                 server_id, actor="admin",
                 credential_resolver=mcp_credential_resolver,
             )
+            # Remove stale snapshots for pending, changed, revoked or disabled tools.
+            for item in mcp_servers.list_tools(server_id=server_id):
+                if item.status != "approved":
+                    tool_registry.unregister(item.exposed_name)
+                elif tool_registry.get(item.exposed_name) is None:
+                    tool_registry.register(mcp_governance.approved_tool_spec(item.id))
             return {"tools": [asdict(item) for item in tools],
                     "notice": "Discovered tools remain pending until individually approved."}
         except PermissionError as exc:
