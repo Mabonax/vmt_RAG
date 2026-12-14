@@ -11,10 +11,15 @@ import re
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 _PRINCIPAL = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class InstitutionalIdentityProvider:
@@ -110,7 +115,7 @@ class VaultCredentialResolver:
             headers["X-Vault-Namespace"] = self.namespace
         request = Request(f"{self.address}/v1/{quote(path, safe='/')}", headers=headers)
         try:
-            with urlopen(request, timeout=self.timeout) as response:
+            with build_opener(_NoRedirect).open(request, timeout=self.timeout) as response:
                 raw = response.read(1_000_001)
                 if len(raw) > 1_000_000:
                     raise RuntimeError("Vault response exceeded the configured size limit.")
