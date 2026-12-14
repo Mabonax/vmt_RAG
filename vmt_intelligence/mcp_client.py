@@ -31,6 +31,13 @@ class MCPRemoteClient:
         self.target = target
         self.bearer_token = bearer_token
         self.timeout_seconds = timeout_seconds
+        import os
+        self.egress_proxy = os.getenv("VMT_MCP_EGRESS_PROXY", "").strip() or None
+        self.require_egress_proxy = os.getenv("VMT_MCP_EGRESS_REQUIRE_PROXY", "0").strip() == "1"
+        if self.require_egress_proxy and not self.egress_proxy:
+            raise PermissionError("Institutional MCP egress proxy is required but not configured.")
+        if self.egress_proxy and not self.egress_proxy.startswith("https://"):
+            raise ValueError("MCP egress proxy must use HTTPS.")
         self._stack = AsyncExitStack()
         self._client = None
 
@@ -51,6 +58,7 @@ class MCPRemoteClient:
                 headers=headers,
                 timeout=httpx2.Timeout(self.timeout_seconds, read=max(self.timeout_seconds, 60.0)),
                 follow_redirects=False,
+                **({"proxy": self.egress_proxy} if self.egress_proxy else {}),
             )
             await self._stack.enter_async_context(http_client)
             transport = streamable_http_client(self.target, http_client=http_client)
