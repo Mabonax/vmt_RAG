@@ -1,1 +1,3 @@
-# Optional institutional identity and secrets integrations\n-r requirements-api.txt\nPyJWT[crypto]>=2.10,<3
+# Optional institutional identity and secrets integrations
+-r requirements-api.txt
+PyJWT[crypto]>=2.10,<3
