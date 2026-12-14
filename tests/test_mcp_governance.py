@@ -156,6 +156,22 @@ class MCPGovernanceTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             spec.handler(query="policy")
 
+    def test_principal_grants_are_removed_when_tool_is_revoked(self):
+        self.register_approved_server()
+        tool = self.store.record_discovery(
+            "research", [{"name": "lookup", "inputSchema": {"type": "object", "properties": {}}}],
+            actor="admin",
+        )[0]
+        self.store.approve_tool(tool.id, actor="admin", reason="Reviewed.")
+        self.store.grant_tool(
+            tool.id, principal="analyst", actor="admin", reason="Analyst requires policy lookup.",
+        )
+        self.assertIn(f"mcp:tool:{tool.id}", self.store.permissions_for_principal("analyst"))
+        self.store.revoke_tool_grant(
+            tool.id, principal="analyst", actor="admin", reason="Role changed.",
+        )
+        self.assertNotIn(f"mcp:tool:{tool.id}", self.store.permissions_for_principal("analyst"))
+
     def test_disabling_server_disables_its_tools(self):
         self.register_approved_server()
         tool = self.store.record_discovery(
