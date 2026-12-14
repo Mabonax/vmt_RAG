@@ -13,6 +13,7 @@ import json
 import re
 import sqlite3
 from pathlib import Path
+from threading import RLock
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -171,6 +172,8 @@ class MCPServerRegistry:
         self.path = Path(database)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.allowed_hosts = {host.lower().strip(".") for host in (allowed_hosts or set())}
+        self._policy_lock_guard = RLock()
+        self._execution_locks: dict[str, RLock] = {}
         with self._connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS mcp_servers (
@@ -204,6 +207,11 @@ class MCPServerRegistry:
                     target_id TEXT NOT NULL, reason TEXT NOT NULL
                 );
             """)
+
+    def execution_lock(self, tool_id: str) -> RLock:
+        """Return a process-local policy lock shared by invocations and revocations."""
+        with self._policy_lock_guard:
+            return self._execution_locks.setdefault(tool_id, RLock())
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=30)
@@ -304,14 +312,20 @@ class MCPServerRegistry:
     def disable_server(self, server_id: str, *, actor: str, reason: str) -> None:
         if not reason.strip():
             raise ValueError("A disable reason is required.")
-        with self._connect() as db:
-            changed = db.execute("UPDATE mcp_servers SET status='disabled',updated_at=? WHERE id=?",
-                                 (_now(), server_id)).rowcount
-            if not changed:
-                raise ValueError("Unknown MCP server.")
-            db.execute("UPDATE mcp_tools SET status='disabled' WHERE server_id=?", (server_id,))
-            db.execute("DELETE FROM mcp_principal_tool_grants WHERE tool_id IN (SELECT id FROM mcp_tools WHERE server_id=?)", (server_id,))
-            self._audit(db, actor, "server.disable", "server", server_id, reason)
+        tool_ids = sorted(item.id for item in self.list_tools(server_id=server_id))
+        # Drain in-flight calls in this process before disablement is committed.
+        from contextlib import ExitStack
+        with ExitStack() as locks:
+            for tool_id in tool_ids:
+                locks.enter_context(self.execution_lock(tool_id))
+            with self._connect() as db:
+                changed = db.execute("UPDATE mcp_servers SET status='disabled',updated_at=? WHERE id=?",
+                                     (_now(), server_id)).rowcount
+                if not changed:
+                    raise ValueError("Unknown MCP server.")
+                db.execute("UPDATE mcp_tools SET status='disabled' WHERE server_id=?", (server_id,))
+                db.execute("DELETE FROM mcp_principal_tool_grants WHERE tool_id IN (SELECT id FROM mcp_tools WHERE server_id=?)", (server_id,))
+                self._audit(db, actor, "server.disable", "server", server_id, reason)
 
     def record_discovery(self, server_id: str, tools: list[dict], *, actor: str) -> list[MCPToolRecord]:
         server = self.get_server(server_id)
@@ -464,15 +478,16 @@ class MCPServerRegistry:
     def revoke_tool_grant(self, tool_id: str, *, principal: str, actor: str, reason: str) -> None:
         if not reason.strip():
             raise ValueError("A grant revocation reason is required.")
-        with self._connect() as db:
-            changed = db.execute(
-                "DELETE FROM mcp_principal_tool_grants WHERE tool_id=? AND principal=?",
-                (tool_id, principal),
-            ).rowcount
-            if not changed:
-                raise ValueError("No matching principal grant exists.")
-            self._audit(db, actor, "tool.grant.revoke", "tool", tool_id,
-                        f"Revoked for principal {principal}: {reason}")
+        with self.execution_lock(tool_id):
+            with self._connect() as db:
+                changed = db.execute(
+                    "DELETE FROM mcp_principal_tool_grants WHERE tool_id=? AND principal=?",
+                    (tool_id, principal),
+                ).rowcount
+                if not changed:
+                    raise ValueError("No matching principal grant exists.")
+                self._audit(db, actor, "tool.grant.revoke", "tool", tool_id,
+                            f"Revoked for principal {principal}: {reason}")
 
     def permissions_for_principal(self, principal: str) -> set[str]:
         with self._connect() as db:
@@ -491,11 +506,12 @@ class MCPServerRegistry:
     def revoke_tool(self, tool_id: str, *, actor: str, reason: str) -> None:
         if not reason.strip():
             raise ValueError("A revocation reason is required.")
-        with self._connect() as db:
-            changed = db.execute("UPDATE mcp_tools SET status='revoked' WHERE id=?", (tool_id,)).rowcount
-            if not changed:
-                raise ValueError("Unknown MCP tool.")
-            self._audit(db, actor, "tool.revoke", "tool", tool_id, reason)
+        with self.execution_lock(tool_id):
+            with self._connect() as db:
+                changed = db.execute("UPDATE mcp_tools SET status='revoked' WHERE id=?", (tool_id,)).rowcount
+                if not changed:
+                    raise ValueError("Unknown MCP tool.")
+                self._audit(db, actor, "tool.revoke", "tool", tool_id, reason)
 
     def audit_events(self, *, limit: int = 100) -> list[dict]:
         with self._connect() as db:
@@ -545,25 +561,26 @@ class MCPToolGovernance:
             factory = self.client_factory
 
         def invoke(**arguments):
-            # Re-check policy on every call so disablement/revocation takes effect
-            # even when an agent still holds an older ToolSpec snapshot.
-            current_server = self.registry.get_server(tool.server_id)
-            current_tool = next((item for item in self.registry.list_tools(server_id=tool.server_id)
-                                 if item.id == tool.id), None)
-            if current_server is None or current_server.status != "approved":
-                raise PermissionError("Remote MCP server is no longer approved.")
-            if current_tool is None or current_tool.status != "approved":
-                raise PermissionError("Remote MCP tool is no longer approved.")
-            async def run():
-                token = None
-                if server.auth_mode == "bearer":
-                    token = self.credential_resolver(current_server.credential_ref)
-                    if not token:
-                        raise PermissionError("Configured MCP credential is unavailable.")
-                async with factory(current_server.endpoint, bearer_token=token) as client:
-                    return await client.call_tool(current_tool.remote_name, arguments)
-            # ToolExecutor invokes handlers in its bounded worker thread.
-            result = asyncio.run(run())
+            # The same lock is held by revoke/disable operations: once either
+            # operation returns, no earlier invocation remains in flight.
+            with self.registry.execution_lock(tool.id):
+                current_server = self.registry.get_server(tool.server_id)
+                current_tool = next((item for item in self.registry.list_tools(server_id=tool.server_id)
+                                     if item.id == tool.id), None)
+                if current_server is None or current_server.status != "approved":
+                    raise PermissionError("Remote MCP server is no longer approved.")
+                if current_tool is None or current_tool.status != "approved":
+                    raise PermissionError("Remote MCP tool is no longer approved.")
+                async def run():
+                    token = None
+                    if current_server.auth_mode == "bearer":
+                        token = self.credential_resolver(current_server.credential_ref)
+                        if not token:
+                            raise PermissionError("Configured MCP credential is unavailable.")
+                    async with factory(current_server.endpoint, bearer_token=token) as client:
+                        return await client.call_tool(current_tool.remote_name, arguments)
+                # ToolExecutor invokes handlers in its bounded worker thread.
+                result = asyncio.run(run())
             if getattr(result, "is_error", False):
                 raise RuntimeError("Remote MCP tool returned an error.")
             content = getattr(result, "content", None)
