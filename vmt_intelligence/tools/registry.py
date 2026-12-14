@@ -179,7 +179,7 @@ class ToolExecutor:
                 handler_arguments = dict(arguments)
                 if spec.group.startswith("mcp:"):
                     # Reserved host-injected identity is never accepted from model arguments.
-                    handler_arguments["__vmt_principal"] = principal
+                    handler_arguments["_vmt_principal"] = principal
                 future = self._pool.submit(context.run, spec.handler, **handler_arguments)
             except Exception:
                 self._slots.release()
