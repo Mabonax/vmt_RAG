@@ -148,6 +148,13 @@ class MCPServerRegistry:
                     UNIQUE(server_id, remote_name)
                 );
                 CREATE INDEX IF NOT EXISTS mcp_tools_server_status_idx ON mcp_tools(server_id, status);
+                CREATE TABLE IF NOT EXISTS mcp_principal_tool_grants (
+                    tool_id TEXT NOT NULL REFERENCES mcp_tools(id) ON DELETE CASCADE,
+                    principal TEXT NOT NULL, granted_by TEXT NOT NULL, granted_at TEXT NOT NULL,
+                    PRIMARY KEY(tool_id, principal)
+                );
+                CREATE INDEX IF NOT EXISTS mcp_principal_grants_idx
+                    ON mcp_principal_tool_grants(principal, tool_id);
                 CREATE TABLE IF NOT EXISTS mcp_governance_audit (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
                     actor TEXT NOT NULL, action TEXT NOT NULL, target_type TEXT NOT NULL,
@@ -258,6 +265,7 @@ class MCPServerRegistry:
             if not changed:
                 raise ValueError("Unknown MCP server.")
             db.execute("UPDATE mcp_tools SET status='disabled' WHERE server_id=?", (server_id,))
+            db.execute("DELETE FROM mcp_principal_tool_grants WHERE tool_id IN (SELECT id FROM mcp_tools WHERE server_id=?)", (server_id,))
             self._audit(db, actor, "server.disable", "server", server_id, reason)
 
     def record_discovery(self, server_id: str, tools: list[dict], *, actor: str) -> list[MCPToolRecord]:
@@ -390,6 +398,47 @@ class MCPServerRegistry:
             self._audit(db, actor, "tool.approve", "tool", tool_id,
                         f"{reason}; risk={risk}; permissions={','.join(granted)}")
         return next(item for item in self.list_tools() if item.id == tool_id)
+
+    def grant_tool(self, tool_id: str, *, principal: str, actor: str, reason: str) -> None:
+        if not reason.strip() or not re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", principal):
+            raise ValueError("A valid principal and grant reason are required.")
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT t.status,s.status AS server_status FROM mcp_tools t
+                   JOIN mcp_servers s ON s.id=t.server_id WHERE t.id=?""", (tool_id,)
+            ).fetchone()
+            if row is None or row["status"] != "approved" or row["server_status"] != "approved":
+                raise PermissionError("Only approved tools on approved servers can be granted.")
+            db.execute(
+                "INSERT OR REPLACE INTO mcp_principal_tool_grants(tool_id,principal,granted_by,granted_at) VALUES(?,?,?,?)",
+                (tool_id, principal, actor, _now()),
+            )
+            self._audit(db, actor, "tool.grant", "tool", tool_id,
+                        f"Granted to principal {principal}: {reason}")
+
+    def revoke_tool_grant(self, tool_id: str, *, principal: str, actor: str, reason: str) -> None:
+        if not reason.strip():
+            raise ValueError("A grant revocation reason is required.")
+        with self._connect() as db:
+            changed = db.execute(
+                "DELETE FROM mcp_principal_tool_grants WHERE tool_id=? AND principal=?",
+                (tool_id, principal),
+            ).rowcount
+            if not changed:
+                raise ValueError("No matching principal grant exists.")
+            self._audit(db, actor, "tool.grant.revoke", "tool", tool_id,
+                        f"Revoked for principal {principal}: {reason}")
+
+    def permissions_for_principal(self, principal: str) -> set[str]:
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT g.tool_id FROM mcp_principal_tool_grants g
+                   JOIN mcp_tools t ON t.id=g.tool_id
+                   JOIN mcp_servers s ON s.id=t.server_id
+                   WHERE g.principal=? AND t.status='approved' AND s.status='approved'""",
+                (principal,),
+            ).fetchall()
+        return {f"mcp:tool:{row['tool_id']}" for row in rows}
 
     def revoke_tool(self, tool_id: str, *, actor: str, reason: str) -> None:
         if not reason.strip():
