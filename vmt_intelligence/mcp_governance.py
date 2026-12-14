@@ -593,7 +593,7 @@ class MCPToolGovernance:
                     raise PermissionError("Remote MCP server is no longer approved.")
                 if current_tool is None or current_tool.status != "approved":
                     raise PermissionError("Remote MCP tool is no longer approved.")
-                if not self.registry.principal_has_tool_grant(tool.id, __vmt_principal):
+                if not self.registry.principal_has_tool_grant(tool.id, _vmt_principal):
                     raise PermissionError("Principal no longer has a grant for this MCP tool.")
                 async def run():
                     token = None
