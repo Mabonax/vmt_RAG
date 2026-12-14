@@ -638,6 +638,7 @@ class MCPServerRegistry:
                     raise PermissionError("Configured MCP credential is unavailable.")
             started = time.monotonic()
             probe_owner = self.begin_server_call(server_id)
+            probe_started = True
             async def probe():
                 async with client_factory(server.endpoint, bearer_token=token) as client:
                     return await client.discover()
@@ -653,7 +654,7 @@ class MCPServerRegistry:
             })
             return result
         except Exception as exc:
-            if "probe_owner" in locals():
+            if locals().get("probe_started", False):
                 self.finish_server_call(
                     server_id, success=False, probe_owner=probe_owner,
                     error_type=type(exc).__name__,
@@ -741,12 +742,14 @@ class MCPServerRegistry:
 
         started_at = _now()
         probe_owner = None
+        probe_started = False
         try:
             probe_owner = self.begin_server_call(server_id)
+            probe_started = True
             discovered = asyncio.run(fetch())
             self.finish_server_call(server_id, success=True, probe_owner=probe_owner)
         except Exception as exc:
-            if probe_owner is not None:
+            if probe_started:
                 self.finish_server_call(
                     server_id, success=False, probe_owner=probe_owner,
                     error_type=type(exc).__name__,
