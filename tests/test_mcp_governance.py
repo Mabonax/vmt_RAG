@@ -409,5 +409,63 @@ class MCPGovernanceTests(unittest.TestCase):
             )
 
 
+    def test_connection_test_persists_health_and_capability_counts(self):
+        self.register_approved_server()
+        result = self.store.test_connection("research", client_factory=FakeRemoteClient)
+        self.assertEqual(result["connection_status"], "online")
+        self.assertEqual(result["tools_available"], 1)
+        self.assertIsNotNone(result["last_checked_at"])
+        server = self.store.get_server("research")
+        self.assertEqual(server.connection_status, "online")
+        self.assertIsNone(server.last_error)
+
+    def test_discovery_and_schema_version_history_are_persisted(self):
+        self.register_approved_server()
+        first = self.store.record_discovery("research", [{
+            "name": "lookup", "description": "Version one",
+            "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
+        }], actor="scanner")[0]
+        self.store.record_discovery("research", [{
+            "name": "lookup", "description": "Version two",
+            "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "maxLength": 100}}},
+        }], actor="scanner")
+        versions = self.store.schema_versions(first.id)
+        self.assertEqual([item["version"] for item in versions], [2, 1])
+        self.assertEqual(versions[0]["description"], "Version two")
+        history = self.store.discovery_history("research")
+        self.assertEqual(len(history), 2)
+        self.assertTrue(all(item["status"] == "success" for item in history))
+        self.assertEqual(history[0]["tools_seen"], 1)
+
+    def test_failed_discovery_is_recorded_without_losing_diagnostic(self):
+        self.register_approved_server()
+
+        class BrokenClient(FakeRemoteClient):
+            async def discover(self):
+                raise TimeoutError("remote endpoint timed out")
+
+        with self.assertRaises(TimeoutError):
+            self.store.discover_server("research", actor="scanner", client_factory=BrokenClient)
+        history = self.store.discovery_history("research")
+        self.assertEqual(history[0]["status"], "failed")
+        self.assertIn("TimeoutError", history[0]["error"])
+        self.assertIn("timed out", self.store.get_server("research").last_error)
+
+    def test_approval_queue_and_principal_grant_directory(self):
+        self.register_approved_server()
+        tool = self.store.record_discovery(
+            "research", [{"name": "lookup", "inputSchema": {"type": "object", "properties": {}}}],
+            actor="scanner",
+        )[0]
+        queue = self.store.approval_queue()
+        self.assertEqual(queue["servers"], [])
+        self.assertEqual(queue["tools"][0]["id"], tool.id)
+        self.store.approve_tool(tool.id, actor="admin", reason="Approved for analysts.")
+        self.store.grant_tool(tool.id, principal="analyst", actor="admin", reason="Role grant.")
+        self.assertEqual(self.store.principals()[0]["principal"], "analyst")
+        self.assertEqual(self.store.principal_grants("analyst")[0]["tool_id"], tool.id)
+        self.assertIn(f"mcp:tool:{tool.id}", self.store.permissions_for_principal("analyst"))
+
+
 if __name__ == "__main__":
     unittest.main()
