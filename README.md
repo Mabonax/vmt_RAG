@@ -79,10 +79,7 @@ uv run uvicorn vmt_intelligence.api.app:app --host 127.0.0.1 --port 8765
 - `GET /v1/documents/jobs` lists ingestion jobs (admin only).
 - `POST /v1/documents/refresh` requires the admin bearer token and accepts `{"force":false}`.
 
-Use `Authorization: Bearer <token>` on protected endpoints. If
-`VMT_API_TOKEN` is missing, protected routes return 503 instead of becoming
-open. The refresh route uses `VMT_API_ADMIN_TOKEN` (falls back to the API token
-only if no separate admin token is configured). Unauthenticated mode is only
+Use `Authorization: Bearer <token>` on protected endpoints. In static identity mode, missing `VMT_API_TOKEN` or `VMT_API_ADMIN_TOKEN` fails closed with 503; the admin token falls back to the API token only when no separate admin token is configured. In JWT identity mode, the issuer/JWKS validation and configured administrator role replace these static bearer tokens. Unauthenticated mode is only
 available by explicitly calling `create_app(allow_unauthenticated=True)` in
 isolated tests; it is not enabled by the module-level production app.
 
