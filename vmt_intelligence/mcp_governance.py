@@ -637,10 +637,12 @@ class MCPServerRegistry:
                 if not token:
                     raise PermissionError("Configured MCP credential is unavailable.")
             started = time.monotonic()
+            probe_owner = self.begin_server_call(server_id)
             async def probe():
                 async with client_factory(server.endpoint, bearer_token=token) as client:
                     return await client.discover()
             details = asyncio.run(probe())
+            self.finish_server_call(server_id, success=True, probe_owner=probe_owner)
             latency = max(0, int((time.monotonic() - started) * 1000))
             result = self.record_connection_check(server_id, status="online", latency_ms=latency)
             result.update({
@@ -651,6 +653,11 @@ class MCPServerRegistry:
             })
             return result
         except Exception as exc:
+            if "probe_owner" in locals():
+                self.finish_server_call(
+                    server_id, success=False, probe_owner=probe_owner,
+                    error_type=type(exc).__name__,
+                )
             latency = max(0, int((time.monotonic() - started) * 1000)) if "started" in locals() else None
             message = f"{type(exc).__name__}: {str(exc)[:400]}"
             result = self.record_connection_check(
@@ -733,9 +740,17 @@ class MCPServerRegistry:
                 return await client.discover()
 
         started_at = _now()
+        probe_owner = None
         try:
+            probe_owner = self.begin_server_call(server_id)
             discovered = asyncio.run(fetch())
+            self.finish_server_call(server_id, success=True, probe_owner=probe_owner)
         except Exception as exc:
+            if probe_owner is not None:
+                self.finish_server_call(
+                    server_id, success=False, probe_owner=probe_owner,
+                    error_type=type(exc).__name__,
+                )
             completed_at = _now()
             error = f"{type(exc).__name__}: {str(exc)[:400]}".replace("\\n", " ")
             with self._connect() as db:
