@@ -291,6 +291,11 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             "detail": "The configured local model service is unavailable or returned an invalid response."
         })
 
+    @app.get("/admin/mcp", include_in_schema=False)
+    def mcp_admin_console():
+        """Serve the static MCP governance console; all data/actions remain admin-authenticated API calls."""
+        return FileResponse(Path(__file__).with_name("mcp_admin.html"), media_type="text/html")
+
     @app.get("/health")
     def health():
         return {"status": "ok", "service": "vmt-intelligence", "version": "0.2.0"}
