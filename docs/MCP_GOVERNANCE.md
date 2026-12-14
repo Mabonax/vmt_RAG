@@ -181,3 +181,8 @@ to every principal. An administrator must grant it to a VMT principal. The
 agent receives only the permissions attached to that principal's approved
 tool grants. Revocation is checked again at invocation time, so stale agent
 snapshots cannot continue calling a revoked server or tool.
+
+
+## Management console
+
+The administrative web console is served at `/admin/mcp`. It is a static client for the `/v1/mcp` management API; the page itself contains no governance data. Enter the administrative bearer token in the page to make authenticated requests. The token is held only in the page's in-memory JavaScript state and is not written to local storage or cookies. Protect the console with the same TLS, network-access and administrator access controls as the API. The console supports server registration, approval, connection checks, discovery, disablement, tool review and risk classification, schema history, principal grants and revocations, approval queue review, and audit inspection.
