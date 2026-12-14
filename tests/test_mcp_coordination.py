@@ -3,9 +3,11 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from vmt_intelligence.mcp_coordination import SQLiteExecutionLease
+from vmt_intelligence.mcp_governance import MCPServerRegistry
 
 
 class SQLiteExecutionLeaseTests(unittest.TestCase):
@@ -52,6 +54,18 @@ class SQLiteExecutionLeaseTests(unittest.TestCase):
                 "SELECT owner FROM mcp_execution_leases WHERE resource='tool:ownership'"
             ).fetchone()[0]
         self.assertEqual(owner, "replacement-owner")
+
+
+    def test_registry_execution_lock_coordinates_separate_workers(self):
+        with patch.dict("os.environ", {"VMT_MCP_LEASE_WAIT_SECONDS": "0.05"}):
+            first = MCPServerRegistry(self.database)
+            second = MCPServerRegistry(self.database)
+        with first.execution_lock("server:tool"):
+            with self.assertRaises(TimeoutError):
+                with second.execution_lock("server:tool"):
+                    pass
+        with second.execution_lock("server:tool"):
+            pass
 
     def test_different_resources_can_be_leased_concurrently(self):
         first = SQLiteExecutionLease(self.database)
