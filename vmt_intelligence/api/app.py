@@ -1051,6 +1051,10 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.get("/v1/mcp/audit", dependencies=[Depends(authorize_admin)])
+    def list_mcp_governance_audit(limit: int = 100):
+        return {"events": mcp_servers.audit_events(limit=limit)}
+
     @app.get("/v1/tools")
     def list_agent_tools(_principal: str = Depends(authorize)):
         return {"tools": [
