@@ -175,13 +175,13 @@ class MCPGovernanceTests(unittest.TestCase):
         granted = self.store.permissions_for_principal("analyst")
         spec = MCPToolGovernance(self.store, client_factory=FakeRemoteClient).approved_tool_spec(tool.id)
         self.assertEqual(granted, set(spec.permissions))
-        self.assertEqual(spec.handler(__vmt_principal="analyst", query="policy")[0]["text"], "lookup:policy")
+        self.assertEqual(spec.handler(_vmt_principal="analyst", query="policy")[0]["text"], "lookup:policy")
         self.store.revoke_tool_grant(
             tool.id, principal="analyst", actor="admin", reason="Role changed.",
         )
         self.assertNotIn(f"mcp:tool:{tool.id}", self.store.permissions_for_principal("analyst"))
         with self.assertRaises(PermissionError):
-            spec.handler(__vmt_principal="analyst")
+            spec.handler(_vmt_principal="analyst")
 
     def test_disabling_server_disables_its_tools(self):
         self.register_approved_server()
@@ -286,7 +286,7 @@ class MCPGovernanceTests(unittest.TestCase):
         spec = MCPToolGovernance(self.store, client_factory=FakeRemoteClient).approved_tool_spec(tool.id)
         self.store.disable_server("research", actor="admin", reason="Server disabled for security review.")
         with self.assertRaises(PermissionError):
-            spec.handler(__vmt_principal="analyst", query="must not dispatch")
+            spec.handler(_vmt_principal="analyst", query="must not dispatch")
 
     def test_remote_client_rejects_lookalike_loopback_hosts_and_embedded_credentials(self):
         for endpoint in (
@@ -367,7 +367,7 @@ class MCPGovernanceTests(unittest.TestCase):
 
         spec = MCPToolGovernance(self.store, client_factory=BlockingClient).approved_tool_spec(tool.id)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            running = pool.submit(spec.handler, __vmt_principal="analyst")
+            running = pool.submit(spec.handler, _vmt_principal="analyst")
             self.assertTrue(entered.wait(2), "remote call did not start")
             revoking = pool.submit(
                 self.store.revoke_tool_grant, tool.id, principal="analyst",
@@ -379,7 +379,7 @@ class MCPGovernanceTests(unittest.TestCase):
             revoking.result(timeout=3)
 
         with self.assertRaises(PermissionError):
-            spec.handler(__vmt_principal="analyst")
+            spec.handler(_vmt_principal="analyst")
 
 
     def test_tool_executor_injects_principal_and_live_grant_is_enforced(self):
