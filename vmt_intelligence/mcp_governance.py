@@ -252,6 +252,14 @@ class MCPServerRegistry:
                 );
                 CREATE INDEX IF NOT EXISTS mcp_discovery_server_idx
                     ON mcp_discovery_runs(server_id,id DESC);
+                CREATE TABLE IF NOT EXISTS mcp_tool_invocations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, server_id TEXT NOT NULL,
+                    tool_id TEXT NOT NULL, principal TEXT NOT NULL,
+                    started_at TEXT NOT NULL, duration_ms INTEGER NOT NULL,
+                    outcome TEXT NOT NULL, error_type TEXT
+                );
+                CREATE INDEX IF NOT EXISTS mcp_invocations_time_idx
+                    ON mcp_tool_invocations(id DESC);
                 CREATE TABLE IF NOT EXISTS mcp_tool_schema_versions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, tool_id TEXT NOT NULL,
                     version INTEGER NOT NULL, schema_hash TEXT NOT NULL,
@@ -753,6 +761,42 @@ class MCPServerRegistry:
                 db.execute("DELETE FROM mcp_principal_tool_grants WHERE tool_id=?", (tool_id,))
                 self._audit(db, actor, "tool.revoke", "tool", tool_id, reason)
 
+
+    def record_tool_invocation(self, *, server_id: str, tool_id: str, principal: str,
+                               duration_ms: int, outcome: str, error_type: str | None = None) -> None:
+        if outcome not in {"success", "error", "blocked"}:
+            raise ValueError("Invalid MCP invocation outcome.")
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO mcp_tool_invocations
+                   (server_id,tool_id,principal,started_at,duration_ms,outcome,error_type)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (server_id[:80], tool_id[:200], principal[:80], _now(),
+                 max(0, min(int(duration_ms), 3_600_000)), outcome,
+                 (error_type or "")[:120] or None),
+            )
+
+    def invocation_metrics(self) -> dict:
+        with self._connect() as db:
+            totals = db.execute(
+                """SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN outcome='success' THEN 1 ELSE 0 END) AS success,
+                   SUM(CASE WHEN outcome='error' THEN 1 ELSE 0 END) AS errors,
+                   SUM(CASE WHEN outcome='blocked' THEN 1 ELSE 0 END) AS blocked,
+                   COALESCE(AVG(duration_ms),0) AS average_duration_ms
+                   FROM mcp_tool_invocations"""
+            ).fetchone()
+            recent = db.execute(
+                """SELECT server_id,tool_id,principal,started_at,duration_ms,outcome,error_type
+                   FROM mcp_tool_invocations ORDER BY id DESC LIMIT 50"""
+            ).fetchall()
+        return {
+            "total": totals["total"] or 0, "success": totals["success"] or 0,
+            "errors": totals["errors"] or 0, "blocked": totals["blocked"] or 0,
+            "average_duration_ms": round(totals["average_duration_ms"] or 0, 2),
+            "recent": [dict(row) for row in recent],
+        }
+
     def audit_events(self, *, limit: int = 100) -> list[dict]:
         with self._connect() as db:
             rows = db.execute(
@@ -782,10 +826,12 @@ class MCPToolGovernance:
     """Project individually approved remote tools into the existing VMT ToolRegistry."""
 
     def __init__(self, registry: MCPServerRegistry, *, credential_resolver: Callable[[str], str] | None = None,
-                 client_factory: Callable[..., Any] | None = None):
+                 client_factory: Callable[..., Any] | None = None,
+                 on_invocation_failure: Callable[[dict], None] | None = None):
         self.registry = registry
         self.credential_resolver = credential_resolver or (lambda _ref: None)
         self.client_factory = client_factory
+        self.on_invocation_failure = on_invocation_failure
 
     def approved_tool_spec(self, tool_id: str) -> ToolSpec:
         tool = next((item for item in self.registry.list_tools() if item.id == tool_id), None)
@@ -801,39 +847,71 @@ class MCPToolGovernance:
             factory = self.client_factory
 
         def invoke(_vmt_principal: str, **arguments):
-            # The same lock is held by grant/revoke/disable operations. The live
-            # grant check prevents stale agent permission snapshots being reused.
-            with self.registry.execution_lock(tool.id):
-                current_server = self.registry.get_server(tool.server_id)
-                current_tool = next((item for item in self.registry.list_tools(server_id=tool.server_id)
-                                     if item.id == tool.id), None)
-                self.registry.check_egress(current_server.endpoint if current_server else "")
-                if current_server is None or current_server.status != "approved":
-                    raise PermissionError("Remote MCP server is no longer approved.")
-                if current_tool is None or current_tool.status != "approved":
-                    raise PermissionError("Remote MCP tool is no longer approved.")
-                if not self.registry.principal_has_tool_grant(tool.id, _vmt_principal):
-                    raise PermissionError("Principal no longer has a grant for this MCP tool.")
-                async def run():
-                    token = None
-                    if current_server.auth_mode == "bearer":
-                        token = self.credential_resolver(current_server.credential_ref)
-                        if not token:
-                            raise PermissionError("Configured MCP credential is unavailable.")
-                    async with factory(current_server.endpoint, bearer_token=token) as client:
-                        return await client.call_tool(current_tool.remote_name, arguments)
-                # ToolExecutor invokes handlers in its bounded worker thread.
-                result = asyncio.run(run())
-            if getattr(result, "is_error", False):
-                raise RuntimeError("Remote MCP tool returned an error.")
-            content = getattr(result, "content", None)
-            if content is None:
-                return result
-            return [
-                {"type": getattr(item, "type", "unknown"),
-                 "text": getattr(item, "text", None)}
-                for item in content
-            ]
+            started = time.monotonic()
+            outcome = "error"
+            error_type = None
+            try:
+                # The same lock is held by grant/revoke/disable operations. The live
+                # grant check prevents stale agent permission snapshots being reused.
+                with self.registry.execution_lock(tool.id):
+                    current_server = self.registry.get_server(tool.server_id)
+                    current_tool = next((item for item in self.registry.list_tools(server_id=tool.server_id)
+                                         if item.id == tool.id), None)
+                    if current_server is None or current_server.status != "approved":
+                        raise PermissionError("Remote MCP server is no longer approved.")
+                    self.registry.check_egress(current_server.endpoint)
+                    if current_tool is None or current_tool.status != "approved":
+                        raise PermissionError("Remote MCP tool is no longer approved.")
+                    if not self.registry.principal_has_tool_grant(tool.id, _vmt_principal):
+                        raise PermissionError("Principal no longer has a grant for this MCP tool.")
+                    async def run():
+                        token = None
+                        if current_server.auth_mode == "bearer":
+                            token = self.credential_resolver(current_server.credential_ref)
+                            if not token:
+                                raise PermissionError("Configured MCP credential is unavailable.")
+                        async with factory(current_server.endpoint, bearer_token=token) as client:
+                            return await client.call_tool(current_tool.remote_name, arguments)
+                    result = asyncio.run(run())
+                if getattr(result, "is_error", False):
+                    raise RuntimeError("Remote MCP tool returned an error.")
+                content = getattr(result, "content", None)
+                outcome = "success"
+                if content is None:
+                    return result
+                return [
+                    {"type": getattr(item, "type", "unknown"),
+                     "text": getattr(item, "text", None)}
+                    for item in content
+                ]
+            except PermissionError as exc:
+                outcome = "blocked"
+                error_type = type(exc).__name__
+                raise
+            except Exception as exc:
+                outcome = "error"
+                error_type = type(exc).__name__
+                raise
+            finally:
+                event = {
+                    "server_id": tool.server_id, "tool_id": tool.id,
+                    "principal": _vmt_principal, "outcome": outcome,
+                    "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+                    "error_type": error_type,
+                }
+                try:
+                    self.registry.record_tool_invocation(
+                        server_id=event["server_id"], tool_id=event["tool_id"],
+                        principal=event["principal"], duration_ms=event["duration_ms"],
+                        outcome=event["outcome"], error_type=event["error_type"],
+                    )
+                except Exception:
+                    pass
+                if outcome != "success" and self.on_invocation_failure:
+                    try:
+                        self.on_invocation_failure(event)
+                    except Exception:
+                        pass
 
         return ToolSpec(
             name=tool.exposed_name,
