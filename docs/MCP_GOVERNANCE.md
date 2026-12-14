@@ -82,8 +82,9 @@ servers.approve_server(
     "policy", actor="institution-admin", reason="Security and data review passed."
 )
 
-# Discovery should be run by a controlled admin workflow using MCPRemoteClient.
-# Persist each advertised tool with record_discovery(...); it remains pending.
+# The admin API can run discovery after server approval:
+# POST /v1/mcp/servers/policy/discover
+# The result is persisted as pending candidates; each tool needs approval.
 
 governance = MCPToolGovernance(
     servers,
@@ -106,3 +107,47 @@ acceptance, and automatic removal/rebuild of already-loaded agent snapshots
 remain integration tasks. Until those are completed, use this module from a
 trusted administrative process and rebuild the agent registry after any
 approval or revocation change.
+
+## Administrative API
+
+All routes below require the configured administrative bearer token.
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/v1/mcp/servers` | List registered servers |
+| POST | `/v1/mcp/servers` | Register a pending Streamable HTTP server |
+| POST | `/v1/mcp/servers/{id}/approve` | Approve a server |
+| POST | `/v1/mcp/servers/{id}/discover` | Discover tools from an approved server |
+| POST | `/v1/mcp/servers/{id}/disable` | Disable server and its tools/grants |
+| GET | `/v1/mcp/tools` | List discovered tools and approval state |
+| POST | `/v1/mcp/tools/{tool_id}/approve` | Approve a tool with risk and permissions |
+| POST | `/v1/mcp/tools/{tool_id}/grant` | Grant tool permissions to a VMT principal |
+| POST | `/v1/mcp/tools/{tool_id}/revoke-grant` | Revoke a principal grant |
+| POST | `/v1/mcp/tools/{tool_id}/revoke` | Revoke a tool globally |
+
+Example registration:
+
+```http
+POST /v1/mcp/servers
+Authorization: Bearer ADMIN_TOKEN
+Content-Type: application/json
+
+{
+  "server_id": "policy",
+  "name": "Policy knowledge service",
+  "endpoint": "https://approved-mcp.example.org/mcp",
+  "auth_mode": "bearer",
+  "credential_ref": "vault:mcp/policy/reader"
+}
+```
+
+Configure `VMT_MCP_ALLOWED_HOSTS` as a comma-separated exact hostname
+allowlist. Bearer-authenticated discovery requires an injected
+`mcp_credential_resolver` backed by the deployment secret store. The API does
+not read arbitrary secret paths or persist credential values.
+
+An approved tool is added to the host-owned registry, but it is not available
+to every principal. An administrator must grant it to a VMT principal. The
+agent receives only the permissions attached to that principal's approved
+tool grants. Revocation is checked again at invocation time, so stale agent
+snapshots cannot continue calling a revoked server or tool.
