@@ -36,8 +36,10 @@ class MCPRemoteClient:
         self.require_egress_proxy = os.getenv("VMT_MCP_EGRESS_REQUIRE_PROXY", "0").strip() == "1"
         if self.require_egress_proxy and not self.egress_proxy:
             raise PermissionError("Institutional MCP egress proxy is required but not configured.")
-        if self.egress_proxy and not self.egress_proxy.startswith("https://"):
-            raise ValueError("MCP egress proxy must use HTTPS.")
+        if self.egress_proxy:
+            proxy_url = urlsplit(self.egress_proxy)
+            if proxy_url.scheme != "https" or not proxy_url.hostname or proxy_url.username or proxy_url.password:
+                raise ValueError("MCP egress proxy must be an HTTPS URL without embedded credentials.")
         self._stack = AsyncExitStack()
         self._client = None
 
