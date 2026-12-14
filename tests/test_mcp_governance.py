@@ -173,7 +173,7 @@ class MCPGovernanceTests(unittest.TestCase):
         granted = self.store.permissions_for_principal("analyst")
         spec = MCPToolGovernance(self.store).approved_tool_spec(tool.id)
         self.assertEqual(granted, set(spec.permissions))
-        self.assertEqual(spec.handler(__vmt_principal="analyst")[0]["text"], "lookup:")
+        self.assertEqual(spec.handler(__vmt_principal="analyst", query="policy")[0]["text"], "lookup:policy")
         self.store.revoke_tool_grant(
             tool.id, principal="analyst", actor="admin", reason="Role changed.",
         )
@@ -382,7 +382,7 @@ class MCPGovernanceTests(unittest.TestCase):
     def test_tool_executor_injects_principal_and_live_grant_is_enforced(self):
         self.register_approved_server()
         tool = self.store.record_discovery(
-            "research", [{"name": "lookup", "inputSchema": {"type": "object", "properties": {}}}],
+            "research", [{"name": "lookup", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}}],
             actor="admin",
         )[0]
         self.store.approve_tool(tool.id, actor="admin", reason="Reviewed.")
@@ -393,7 +393,7 @@ class MCPGovernanceTests(unittest.TestCase):
         audit = ToolAuditLog(Path(self.temp.name) / "tool-audit.sqlite3")
         executor = ToolExecutor(host, audit)
         self.assertIn("lookup:", executor.execute(
-            spec.name, {}, principal="analyst", request_id="grant-check",
+            spec.name, {"query": "policy"}, principal="analyst", request_id="grant-check",
             permissions=self.store.permissions_for_principal("analyst"),
         ))
         self.store.revoke_tool_grant(
@@ -401,7 +401,7 @@ class MCPGovernanceTests(unittest.TestCase):
         )
         with self.assertRaises(PermissionError):
             executor.execute(
-                spec.name, {}, principal="analyst", request_id="stale-permissions",
+                spec.name, {"query": "policy"}, principal="analyst", request_id="stale-permissions",
                 permissions={f"mcp:server:research", f"mcp:tool:{tool.id}"},
             )
 
