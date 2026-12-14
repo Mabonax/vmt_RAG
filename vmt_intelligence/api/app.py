@@ -993,6 +993,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
     )
     mcp_governance = MCPToolGovernance(
         mcp_servers, credential_resolver=mcp_credential_resolver,
+        on_invocation_failure=lambda event: emit_mcp_alert("mcp.tool.invocation.failure", event),
     )
 
     @app.get("/v1/mcp/metrics", dependencies=[Depends(authorize_admin)])
@@ -1002,6 +1003,7 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         servers = mcp_servers.list_servers()
         tools = mcp_servers.list_tools()
         events = mcp_servers.audit_events(limit=500)
+        invocations = mcp_servers.invocation_metrics()
         lines = [
             "# HELP vmt_mcp_servers Registered MCP servers by lifecycle status.",
             "# TYPE vmt_mcp_servers gauge",
@@ -1016,12 +1018,18 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                       "# TYPE vmt_mcp_http_requests_total counter"])
         for (method, status), count in sorted(request_counts.items()):
             lines.append(f'vmt_mcp_http_requests_total{{method="{method}",status="{status}"}} {count}')
+        lines.extend(["# HELP vmt_mcp_tool_invocations_total MCP tool invocations by outcome.",
+                      "# TYPE vmt_mcp_tool_invocations_total counter"])
+        for outcome in ("success", "error", "blocked"):
+            lines.append(f'vmt_mcp_tool_invocations_total{{outcome="{outcome}"}} {invocations[outcome + "s" if outcome == "error" else outcome]}')
+        lines.append(f"vmt_mcp_tool_invocation_average_duration_ms {invocations['average_duration_ms']}")
         lines.append(f"vmt_mcp_governance_audit_events_sampled {len(events)}")
         return JSONResponse({"servers": len(servers), "tools": len(tools),
                              "pending_servers": sum(1 for x in servers if x.status == "pending"),
                              "pending_tools": sum(1 for x in tools if x.status == "pending"),
                              "http_requests": [{"method": k[0], "status": k[1], "count": v}
                                                for k, v in sorted(request_counts.items())],
+                             "invocations": invocations,
                              "prometheus": "\n".join(lines) + "\n"})
 
     @app.get("/v1/mcp/metrics/prometheus", dependencies=[Depends(authorize_admin)])
