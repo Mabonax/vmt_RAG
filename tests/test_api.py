@@ -345,3 +345,18 @@ class ApiSecurityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MCPAdminConsoleTests(unittest.TestCase):
+    def test_console_is_served_but_governance_data_stays_admin_protected(self):
+        client = TestClient(create_app(
+            engine=FakeEngine(), api_token="user-token", admin_token="admin-token",
+        ))
+        page = client.get("/admin/mcp")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("MCP GOVERNANCE CONSOLE", page.text)
+        self.assertIn("/v1/mcp/servers", page.text)
+        self.assertEqual(client.get("/v1/mcp/servers").status_code, 401)
+        self.assertEqual(client.get("/v1/mcp/servers", headers={
+            "Authorization": "Bearer user-token",
+        }).status_code, 401)
