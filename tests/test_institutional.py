@@ -102,3 +102,18 @@ class InstitutionalJWTTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_reads_rotating_vault_agent_token_file(self):
+        import os
+        with tempfile.TemporaryDirectory() as folder:
+            token_file = Path(folder) / "vault-token"
+            token_file.write_text("agent-token-one", encoding="utf-8")
+            resolver = VaultCredentialResolver(
+                address="https://vault.example.org", token_file=str(token_file),
+            )
+            response = io.BytesIO(b'{"data":{"data":{"token":"secret"}}}')
+            with patch.dict(os.environ, {"VAULT_TOKEN_FILE": str(token_file)}), \
+                 patch("vmt_intelligence.institutional.urlopen", return_value=response) as request:
+                resolver("vault:kv/data/mcp/research#token")
+                self.assertEqual(request.call_args.args[0].get_header("X-vault-token"), "agent-token-one")
