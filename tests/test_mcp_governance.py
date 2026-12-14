@@ -7,6 +7,31 @@ from vmt_intelligence.mcp_governance import MCPServerRegistry, MCPToolGovernance
 from vmt_intelligence.tools.registry import ToolRegistry
 
 
+class FakeRemoteClient:
+    def __init__(self, endpoint, bearer_token=None):
+        self.endpoint = endpoint
+        self.bearer_token = bearer_token
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def discover(self):
+        return {"tools": [{
+            "name": "lookup", "description": "Search records",
+            "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string"}
+            }, "required": ["query"]},
+        }]}
+
+    async def call_tool(self, name, arguments):
+        return SimpleNamespace(is_error=False, content=[
+            SimpleNamespace(type="text", text=f"{name}:{arguments['query']}")
+        ])
+
+
 class MCPGovernanceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -112,6 +137,24 @@ class MCPGovernanceTests(unittest.TestCase):
                   "properties": {"url": {"type": "string", "pattern": ".*"}}}}],
                 actor="admin",
             )
+
+    def test_controlled_discovery_and_remote_invocation(self):
+        self.register_approved_server()
+        discovered = self.store.discover_server(
+            "research", actor="scanner", client_factory=FakeRemoteClient
+        )
+        self.assertEqual(discovered[0].status, "pending")
+        self.store.approve_tool(
+            discovered[0].id, actor="admin", reason="Reviewed.",
+            permissions=("mcp:server:research", "mcp:tool:research_lookup"),
+        )
+        spec = MCPToolGovernance(
+            self.store, client_factory=FakeRemoteClient
+        ).approved_tool_spec(discovered[0].id)
+        self.assertEqual(spec.handler(query="policy")[0]["text"], "lookup:policy")
+        self.store.revoke_tool(discovered[0].id, actor="admin", reason="Access withdrawn.")
+        with self.assertRaises(PermissionError):
+            spec.handler(query="policy")
 
     def test_disabling_server_disables_its_tools(self):
         self.register_approved_server()
