@@ -75,7 +75,7 @@ class VaultCredentialResolver:
     """Resolve references of the form vault:kv/data/path#field from Vault KV v2."""
 
     def __init__(self, *, address: str | None = None, token: str | None = None,
-                 namespace: str | None = None, timeout: float = 3.0):
+                 namespace: str | None = None, token_file: str | None = None, timeout: float = 3.0):
         self.address = (address or os.getenv("VAULT_ADDR", "")).rstrip("/")
         if self.address:
             parsed = urlsplit(self.address)
@@ -83,7 +83,7 @@ class VaultCredentialResolver:
                     or (parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "localhost", "::1"})):
                 raise ValueError("Vault address must use HTTPS and contain no embedded credentials, query or fragment.")
         self.token = token or os.getenv("VAULT_TOKEN")
-        self.token_file = os.getenv("VAULT_TOKEN_FILE", "").strip() or None
+        self.token_file = token_file or os.getenv("VAULT_TOKEN_FILE", "").strip() or None
         self.namespace = namespace or os.getenv("VAULT_NAMESPACE")
         self.timeout = max(1.0, min(float(timeout), 10.0))
 
