@@ -45,9 +45,14 @@ def _validate_schema(schema: dict, *, depth: int = 0) -> dict:
     if depth > 8:
         raise ValueError("Tool schema nesting exceeds the supported depth.")
     _json_object(schema, "Tool schema")
-    allowed = {"type", "properties", "required", "additionalProperties"}
+    allowed = {"$schema", "type", "properties", "required", "additionalProperties"}
     if set(schema) - allowed or schema.get("type") != "object":
         raise ValueError("Tool input schema must be an object using supported keywords only.")
+    if "$schema" in schema and schema["$schema"] not in {
+        "https://json-schema.org/draft/2020-12/schema",
+        "http://json-schema.org/draft-07/schema#",
+    }:
+        raise ValueError("Tool schema declares an unsupported JSON Schema dialect.")
     properties = schema.get("properties", {})
     required = schema.get("required", [])
     if not isinstance(properties, dict) or len(properties) > 64:
