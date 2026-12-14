@@ -23,6 +23,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from vmt_intelligence.tools.registry import ToolSpec
+from vmt_intelligence.mcp_coordination import SQLiteExecutionLease
 
 
 _NAME = re.compile(r"^[a-zA-Z][a-zA-Z0-9_.-]{0,127}$")
@@ -210,6 +211,7 @@ class MCPServerRegistry:
         self.enforce_dns_egress = os.getenv("VMT_MCP_EGRESS_ENFORCE_DNS", "0").strip() == "1"
         self._policy_lock_guard = RLock()
         self._execution_locks: dict[str, RLock] = {}
+        self._distributed_leases = SQLiteExecutionLease(self.path)
         with self._connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS mcp_servers (
@@ -280,10 +282,14 @@ class MCPServerRegistry:
                 if column not in columns:
                     db.execute(f"ALTER TABLE mcp_servers ADD COLUMN {column} {definition}")
 
-    def execution_lock(self, tool_id: str) -> RLock:
-        """Return a process-local policy lock shared by invocations and revocations."""
+    @contextmanager
+    def execution_lock(self, tool_id: str):
+        """Drain same-process calls and acquire a shared-database worker lease."""
         with self._policy_lock_guard:
-            return self._execution_locks.setdefault(tool_id, RLock())
+            local_lock = self._execution_locks.setdefault(tool_id, RLock())
+        with local_lock:
+            with self._distributed_leases.hold(f"mcp-tool:{tool_id}"):
+                yield
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=30)
