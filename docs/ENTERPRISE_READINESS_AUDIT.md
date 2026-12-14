@@ -178,3 +178,14 @@ The preceding Phase 5 lease implementation passed GitHub Actions run #305 with 1
 VMT Intelligence already has a meaningful technical foundation and a stronger MCP governance layer than a typical early RAG application. It should be described as an **institutional AI platform foundation under controlled-pilot development**, not as a finished enterprise AI platform.
 
 The shortest path to enterprise readiness is to prioritize data exposure and tenant/security boundaries, then operational reliability and recovery, and finally institutional evaluation and assurance. Adding more models or agent frameworks before these controls are complete would increase complexity without closing the principal enterprise risks.
+
+
+## Reference frameworks for the institutional assurance programme
+
+This assessment is informed by, but does not claim certification against, the following public frameworks and specifications:
+
+- **NIST AI Risk Management Framework 1.0:** organize AI risk work across GOVERN, MAP, MEASURE and MANAGE, with risk assessment and improvement throughout the system lifecycle. <https://www.nist.gov/itl/ai-risk-management-framework>
+- **OWASP GenAI Security Project — LLM Top 10 (2026):** use the current threat catalogue to structure testing for prompt injection, sensitive information disclosure, supply-chain weaknesses, data/model poisoning and excessive agency. <https://genai.owasp.org/>
+- **Model Context Protocol Authorization specification (2026-07-28):** use the current HTTP authorization requirements as the interoperability target, including OAuth 2.1-based flows, protected-resource metadata discovery, audience-bound tokens and PKCE for authorization-code clients. <https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization>
+
+These references are engineering baselines. The institution must select its applicable legal, privacy, cybersecurity and sector-specific controls and formally approve the control mapping.
