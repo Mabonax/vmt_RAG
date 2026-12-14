@@ -113,7 +113,8 @@ ToolRegistry. The API unregisters tools on approval changes, revocation and
 server disablement; projected handlers also re-check current server/tool state
 before dispatch. The deployment-specific secret-vault adapter, scheduled
 discovery worker, live remote-server acceptance testing, and cross-worker
-execution draining remain integration tasks. Hostname allowlisting must be
+execution draining remain integration tasks. The current in-process drain
+barrier must not be treated as a distributed lock. Hostname allowlisting must be
 combined with host/container DNS and IP egress controls. A request already
 dispatched to a remote server cannot be recalled by a local policy change.
 
