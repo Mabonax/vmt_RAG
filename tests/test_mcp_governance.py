@@ -158,6 +158,7 @@ class MCPGovernanceTests(unittest.TestCase):
         ).approved_tool_spec(discovered[0].id)
         self.assertEqual(spec.handler(__vmt_principal="analyst", query="policy")[0]["text"], "lookup:policy")
         self.store.revoke_tool(discovered[0].id, actor="admin", reason="Access withdrawn.")
+        self.assertEqual(self.store.permissions_for_principal("analyst"), set())
         with self.assertRaises(PermissionError):
             spec.handler(__vmt_principal="analyst", query="policy")
 
