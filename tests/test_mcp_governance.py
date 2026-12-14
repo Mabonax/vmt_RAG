@@ -469,3 +469,30 @@ class MCPGovernanceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MCPStrictEgressTests(unittest.TestCase):
+    def test_strict_egress_rejects_private_dns_answers(self):
+        from unittest.mock import patch
+        import os
+        with patch.dict(os.environ, {"VMT_MCP_EGRESS_ENFORCE_DNS": "1"}):
+            registry = MCPServerRegistry(
+                Path(self.temp.name) / "strict-egress.sqlite3",
+                allowed_hosts={"approved.example.org"},
+            )
+            private_answer = [(None, None, None, None, ("10.20.0.5", 443))]
+            with patch("vmt_intelligence.mcp_governance.socket.getaddrinfo", return_value=private_answer):
+                with self.assertRaises(PermissionError):
+                    registry.check_egress("https://approved.example.org/mcp")
+
+    def test_strict_egress_accepts_public_dns_answers(self):
+        from unittest.mock import patch
+        import os
+        with patch.dict(os.environ, {"VMT_MCP_EGRESS_ENFORCE_DNS": "1"}):
+            registry = MCPServerRegistry(
+                Path(self.temp.name) / "strict-egress-public.sqlite3",
+                allowed_hosts={"approved.example.org"},
+            )
+            public_answer = [(None, None, None, None, ("93.184.216.34", 443))]
+            with patch("vmt_intelligence.mcp_governance.socket.getaddrinfo", return_value=public_answer):
+                registry.check_egress("https://approved.example.org/mcp")
