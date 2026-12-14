@@ -1,6 +1,6 @@
 """Hardened local-first HTTP API for VMT Intelligence.
 
-Protected endpoints require VMT_API_TOKEN. /health is intentionally public.
+Protected endpoints use static bearer tokens or configured institutional JWT/JWKS identity. /health is intentionally public.
 Keep the listener on loopback or put it behind an authenticated TLS gateway.
 """
 from __future__ import annotations
