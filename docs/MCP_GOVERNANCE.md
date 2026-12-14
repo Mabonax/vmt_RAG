@@ -51,9 +51,16 @@ VMT ToolRegistry -> ToolExecutor
 - Every discovered tool begins in `pending`. A reviewer must approve it with
   a reason, risk class and VMT permissions.
 - A change to a discovered tool's description or schema resets its approval.
-- Revocation or server disablement prevents new ToolSpec projection. Existing
-  ToolSpecs should be rebuilt/removed from the active runtime after policy
-  changes; do not keep a stale registry snapshot in a long-lived agent.
+- Revocation or server disablement removes tools from the active host registry
+  through the administrative API. Independently, every projected MCP handler
+  re-reads server and tool state immediately before dispatch, so an older
+  ToolSpec retained by an agent cannot start a new remote call after the policy
+  change has been committed.
+- This invocation-time check does not cancel a remote request that was already
+  dispatched before revocation/disablement. Treat revocation as blocking new
+  dispatches, not as remote cancellation or guaranteed termination of work
+  already in flight. Deployments requiring a strict drain barrier need a
+  coordinated execution lease shared by all API workers.
 - Tool descriptions and schemas are untrusted remote metadata. Never let a
   remote server self-assign risk, VMT permissions or approval status.
 - The client never auto-registers discovered tools with the LLM.
@@ -100,13 +107,15 @@ the registry database, logs, tool schemas, or source control.
 
 ## Current boundary
 
-This phase supplies the persistent policy store, approval lifecycle, schema
-validation and safe projection into VMT's existing ToolRegistry. The admin
-HTTP API, secret-vault adapter, scheduled discovery worker, live remote-server
-acceptance, and automatic removal/rebuild of already-loaded agent snapshots
-remain integration tasks. Until those are completed, use this module from a
-trusted administrative process and rebuild the agent registry after any
-approval or revocation change.
+This phase supplies the persistent policy store, approval lifecycle, bounded
+schema validation, administrative HTTP API, and projection into VMT's existing
+ToolRegistry. The API unregisters tools on approval changes, revocation and
+server disablement; projected handlers also re-check current server/tool state
+before dispatch. The deployment-specific secret-vault adapter, scheduled
+discovery worker, live remote-server acceptance testing, and cross-worker
+execution draining remain integration tasks. Hostname allowlisting must be
+combined with host/container DNS and IP egress controls. A request already
+dispatched to a remote server cannot be recalled by a local policy change.
 
 ## Administrative API
 
