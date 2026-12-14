@@ -371,6 +371,10 @@ class MCPServerRegistry:
             if row is None:
                 return
             if success:
+                # A late success from a request admitted before the threshold was
+                # reached must never close a circuit that is already open.
+                if row["state"] == "open":
+                    return
                 if row["state"] == "half_open" and row["probe_owner"] != probe_owner:
                     return
                 db.execute(
@@ -378,6 +382,13 @@ class MCPServerRegistry:
                        opened_at=NULL,retry_after=NULL,probe_owner=NULL,probe_expires_at=NULL,
                        last_error_type=NULL,updated_at=? WHERE server_id=?""",
                     (_now(), server_id),
+                )
+                return
+            if row["state"] == "open":
+                db.execute(
+                    """UPDATE mcp_server_circuits SET failure_count=failure_count+1,
+                       last_failure_at=?,last_error_type=?,updated_at=? WHERE server_id=?""",
+                    (_now(), (error_type or "RemoteError")[:120], _now(), server_id),
                 )
                 return
             if row["state"] == "half_open" and row["probe_owner"] != probe_owner:
