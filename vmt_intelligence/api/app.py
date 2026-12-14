@@ -25,7 +25,7 @@ from urllib.request import Request as URLRequest, urlopen
 from vmt_intelligence.institutional import InstitutionalIdentityProvider, VaultCredentialResolver, bearer_value
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator
@@ -1023,6 +1023,14 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                              "http_requests": [{"method": k[0], "status": k[1], "count": v}
                                                for k, v in sorted(request_counts.items())],
                              "prometheus": "\n".join(lines) + "\n"})
+
+    @app.get("/v1/mcp/metrics/prometheus", dependencies=[Depends(authorize_admin)])
+    def mcp_prometheus_metrics():
+        payload = mcp_operational_metrics()
+        return PlainTextResponse(
+            json.loads(payload.body.decode("utf-8"))["prometheus"],
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
 
     @app.get("/v1/mcp/servers", dependencies=[Depends(authorize_admin)])
     def list_mcp_servers():
