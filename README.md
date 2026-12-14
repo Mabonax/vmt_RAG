@@ -1,207 +1,202 @@
-# VMT Intelligence
+# VMT Intelligence — local-first multimodal RAG
 
-A reusable, local-first Python project for document retrieval and optional
-vision, OCR, speech, voice and video experiments. Ollama stays at
-`127.0.0.1:11434` by default. Capability integrations are injected explicitly,
-so installing the core does not pull in heavyweight model runtimes.
+VMT Intelligence is a composable Python platform for local document retrieval,
+grounded question answering and optional multimodal adapters. Core inference
+uses Ollama; optional integrations are installed separately.
+
+## Production status
+
+The repository is an actively developed foundation, not a certified production
+service. The API has bearer-token protection, readiness checks, a managed document
+registry, durable ingestion queue, version history, archive lifecycle and
+per-document read ACLs. Retrieval filters the allowed source set before
+semantic/BM25 ranking and before evidence enters model context. The MCP governance
+layer includes institutional identity/secret-manager adapters, approval workflows,
+egress controls and operational telemetry. Production deployment still requires
+security review, enforced network policy, tenant isolation, backup/restore drills,
+centralized monitoring and institutional acceptance testing. See
+[the enterprise AI readiness audit](docs/ENTERPRISE_READINESS_AUDIT.md) for
+current maturity, critical findings and production acceptance gates.
 
 ## Requirements
-- Windows 10/11, Linux or macOS
-- uv and Python 3.11+ (3.12 recommended)
-- Ollama running locally
-- Your installed models:
-  - nomic-embed-text:latest — embeddings (required)
-  - gemma4:12b — default answer model
-  - qwen3.5:4b — query rewriting and optional answers
-  - deepseek-r1-local:7b — optional reasoning (your custom local model)
 
-## Windows PowerShell setup
+- Python 3.12 recommended; Python 3.11+ supported.
+- uv.
+- Ollama on a trusted local network.
+- `nomic-embed-text:latest` for embeddings.
+- `gemma4:12b` as default answer model.
+- `qwen3.5:4b` for optional query rewriting.
+- The optional DeepSeek reasoning model is not required for base RAG.
 
-Extract the ZIP into a new directory. Open PowerShell inside the extracted
-vmt-rag folder, where pyproject.toml is located.
-
-If uv is not installed:
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-```
-Restart PowerShell after installing.
+## Windows setup
 
 ```powershell
-uv --version
 uv python install 3.12
 uv python pin 3.12
 uv sync
 ollama list
-```
-
-Open Ollama from your Start menu if it is not running, or execute
-`ollama serve` in a separate terminal. Do not start a second server if the
-desktop app is already listening.
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:11434/api/tags
+uv run python -m unittest discover -s tests -v
 uv run rag.py
 ```
 
-If the embedding model is missing:
+Ensure Ollama is already running before starting RAG. Pull the embedding and
+answer models only if missing. Put documents in `documents/`, then run
+`/refresh` after adding or changing files. Supported ingestion formats are
+TXT, Markdown, CSV, PDF, DOCX, HTML, JSON and XML. Each source file is limited
+to 100 MiB by the core indexer; oversized or unreadable files are reported as
+failed and are not indexed.
+
+## API setup
+
+Install the optional server dependencies:
+
 ```powershell
-ollama pull nomic-embed-text
+uv pip install -r requirements-api.txt
+$env:VMT_API_TOKEN = "use-a-long-random-secret"
+$env:VMT_API_ADMIN_TOKEN = "use-a-different-long-random-secret"
+$env:VMT_DOCUMENTS = "documents"
+$env:VMT_ARCHIVE = "document-archive"
+$env:VMT_DOCUMENTS_DB = ".rag_index/documents.sqlite3"
+$env:VMT_INDEX = ".rag_index/index.sqlite3"
+$env:VMT_CHAT_MODEL = "gemma4:12b"
+# Optional: map each API bearer token to a stable principal ID.
+$env:VMT_API_PRINCIPALS = '{"long-random-token-for-records":"records-team","long-random-token-for-finance":"finance-team"}'
+$env:VMT_API_DOCS = "1" # Optional: enable interactive API docs for local development only
+$env:VMT_MCP_ALLOWED_HOSTS = "approved-mcp.example.org" # Exact host allowlist for remote MCP servers
+$env:VMT_MCP_REGISTRY_DB = ".rag_index/mcp_registry.sqlite3"
+uv run uvicorn vmt_intelligence.api.app:app --host 127.0.0.1 --port 8765
 ```
 
-If the primary model is missing:
+- `GET /health` is public and returns process health only.
+- Interactive OpenAPI docs are disabled by default; set `VMT_API_DOCS=1` only in a trusted development environment.
+- `GET /ready` requires bearer authentication and checks Ollama plus the embedding model.
+- `GET /v1/capabilities` lists implemented interfaces and optional integrations.
+- `POST /v1/retrieve` accepts `{"query":"...","top":5}`.
+- `POST /v1/query` accepts `{"question":"...","top":5,"max_output":1200}`.
+- `POST /v1/documents` uploads a file (admin only), including `allowed_principals`.
+- `GET /v1/documents` lists only records granted to the authenticated principal.
+- `GET /v1/documents/{id}` and `GET /v1/documents/{id}/versions` require a read grant.
+- `GET /v1/documents/{id}/acl` and `PUT /v1/documents/{id}/acl` manage read grants (admin only).
+- `POST /v1/documents/{id}/versions` uploads a new version (admin only).
+- `POST /v1/documents/{id}/retry` and `POST /v1/documents/{id}/archive` are admin-only lifecycle operations.
+- `GET /v1/documents/jobs` lists ingestion jobs (admin only).
+- `POST /v1/documents/refresh` requires the admin bearer token and accepts `{"force":false}`.
+
+Use `Authorization: Bearer <token>` on protected endpoints. In static identity mode, missing `VMT_API_TOKEN` or `VMT_API_ADMIN_TOKEN` fails closed with 503; the admin token falls back to the API token only when no separate admin token is configured. In JWT identity mode, the issuer/JWKS validation and configured administrator role replace these static bearer tokens. Unauthenticated mode is only
+available by explicitly calling `create_app(allow_unauthenticated=True)` in
+isolated tests; it is not enabled by the module-level production app.
+
+Keep the API bound to loopback unless it is behind TLS, authentication,
+network-level access controls and a production ASGI deployment. Do not expose
+Ollama's port 11434 publicly. Configure `VMT_API_PRINCIPALS` as a JSON map of
+unique bearer tokens to principal IDs. The legacy single-token configuration
+maps `VMT_API_TOKEN` to `default`. Grant documents through the upload
+`allowed_principals` field or the admin ACL endpoint. Existing registry records
+receive no automatic grants after the ACL migration and must be explicitly
+reviewed. Owner/classification are descriptive metadata, not permissions.
+Files copied manually into the filesystem are excluded from API retrieval until
+registered and granted. The identity layer is token-based, not institutional
+SSO; this is not yet a general multi-tenant deployment.
+
+## Optional integrations
+
+Install only what the deployment needs:
+
 ```powershell
-ollama pull gemma4:12b
+uv pip install -r requirements-rerank.txt
+uv pip install -r requirements-docling.txt
+uv pip install -r requirements-agents.txt
+uv pip install -r requirements-mcp.txt
+uv pip install -r requirements-speech.txt
+uv pip install -r requirements-evaluation.txt
 ```
 
-If the rewrite model is missing, rewriting is automatically disabled.
-If desired install it with `ollama pull qwen3.5:4b`.
-The custom DeepSeek model is optional; do not pull that custom tag from the registry.
+- Cross-encoder reranking is CPU-first; keep it off a 6 GB GPU shared with Ollama unless profiled.
+- Docling is currently an extraction adapter; it is not yet wired into the canonical page-provenance indexer.
+- LangGraph accepts host-provided functions and does not grant arbitrary shell or filesystem access.
+- MCP SDK v2 exposes ACL-filtered tools, resources and prompts over STDIO or authenticated Streamable HTTP.
+- The outbound MCP registry stores approved servers and discovered tool schemas. Servers and tools require separate administrator approval; tool access is granted to individual VMT principals. Same-host API workers sharing the local SQLite registry coordinate tool calls and revocation through durable execution leases; persisted per-server circuit breakers contain repeated remote failures. Admin routes are under `/v1/mcp`; see `docs/MCP_GOVERNANCE.md`. Run `python -m vmt_intelligence.mcp_monitor` from an external scheduler for periodic approved-server health checks.
+- faster-whisper defaults to CPU/int8.
+- Video analysis can optionally combine sampled vision frames, OCR and speech segments. Install FFmpeg/ffprobe on the host, `requirements-video.txt` and `requirements-speech.txt`, then set `VMT_ENABLE_SPEECH=1`; send `include_audio=true` to `POST /v1/video/analyze`.
+- Managed multimodal ingestion: administrative `POST /v1/media/ingest` converts image/audio/video uploads into provenance-bearing Markdown evidence, then queues the generated record in the existing document lifecycle for ACL-controlled RAG indexing. Original media is deleted after processing.
+- OCR rasterization, TTS and video frame decoding require explicitly configured adapters.
 
-## Quick example
+## Retrieval evaluation
 
-The supplied documents/demo.txt contains fictional test data.
-Ask: What is the budget for Project Moya?
-Expected grounded answer: R125,000 with a source citation.
-Ask: Who manages it? (tests query rewriting and session memory)
-Ask: What is Project Moya's bank account number? (should abstain; not in evidence)
+Create `eval/questions.jsonl` with labelled source filenames, then use
+`load_cases` and `evaluate_retrieval` from
+`vmt_intelligence.engines.evaluation` with `RAGEngine.retrieve`. Metrics
+include hit rate, MRR, recall@k and precision@k. For multimodal records,
+label a `relevant_evidence` array with `source`, `timestamp_start_seconds`
+and optional `tolerance_seconds` to measure timestamp-level locator hit rate
+alongside source-level retrieval. `/v1/retrieve`, `/v1/query` citations and
+agent knowledge search expose media type, original filename/hash when present
+in the retrieved chunk, and timestamp start/end seconds when a chunk contains
+a timestamped event. The grounded prompt also labels timestamp ranges so the
+answer model can cite the correct segment with its normal `[Source N]`
+citation. These metrics measure retrieval and locator matching, not answer
+faithfulness, legal correctness or citation entailment. Answer-level
+citation and reviewer-labelled claim metrics are available through
+`load_answer_cases` and `evaluate_answers`. An optional Ollama semantic
+judge and calibration report are documented in
+`docs/SEMANTIC_ANSWER_EVALUATION.md`. The synthetic
+`eval/answer_quality_smoke.jsonl` file is only a smoke fixture, not a
+representative validation benchmark. Use a separately reviewed, held-out
+dataset before relying on judge scores. RAGAS and DeepEval remain optional
+external evaluation integrations.
 
-Remove demo.txt before adding real documents. Place TXT, Markdown, CSV,
-text-based PDF and DOCX files in documents/ (subfolders are supported).
-Enter /refresh after modifying the collection. PDF citations refer to
-physical PDF page numbers, not necessarily printed page labels.
+## Security and operations
 
-## Useful commands
+- The API's protected routes fail closed when no token is configured.
+- Retrieval applies document ACL filtering before semantic/BM25 ranking and model context assembly.
+- Queued, processing, failed and archived documents are excluded from retrieval, including while a replacement version is being indexed.
+- Existing registry records have no automatic ACL grants after migration; explicitly grant access.
+- Use a separate admin token for index refresh; never expose refresh to general users.
+- Keep document and SQLite index directories private; the index stores extracted text and vectors.
+- Back up both source documents and the SQLite index; test restore procedures.
+- Apply OS permissions, encrypted disks/backups, TLS termination, firewall rules and secrets management.
+- Do not put confidential source documents or personal information in a public Git repository.
+- Similarity scores are not confidence. Validate critical answers against original pages.
+- Prompt-injection text inside documents is untrusted evidence, never an instruction.
+- API health does not mean the model or document index is ready; use the authenticated readiness route.
+- Configure log retention and avoid logging prompts, document contents, bearer tokens or raw model outputs.
+
+## Tests
+
 ```powershell
-uv run rag.py --index-only
-uv run rag.py --ask "What is the budget for Project Moya?"
-uv run rag.py --model qwen3.5:4b --no-rewrite
-uv run rag.py --context 4096 --top 3 --model qwen3.5:4b --no-rewrite
-uv run rag.py --keep-alive 5m
-uv run rag.py --help
+uv sync
+uv pip install -r requirements-api.txt httpx
 uv run python -m unittest discover -s tests -v
 ```
 
-In the interactive app:
-- /gemma, /qwen, /deepseek: switch answer model
-- /model: show model
-- /stats: documents, chunks and vector memory
-- /refresh: update new, changed and removed files
-- /rebuild: regenerate cached embeddings
-- /rewrite: toggle query rewriting
-- /clear: reset conversation
-- /help, /exit
 
-## Project layout
+### Institutional identity, secrets and operations
 
-```text
-vmt_intelligence/
-  engines/       rag, vision, ocr, speech, voice, video, graph, analytics, memory, agent
-  tools/         browser, filesystem, database, sandbox
-  models/        ollama_client, model_router
-  api/           main.py (local health endpoint)
-  storage/       sqlite_store.py
-documents/       source files for the existing RAG workflow
-tests/           existing RAG regression suite
-main.py          API command entry point
-rag.py           compatibility command for the original workflow
-```
+Optional institutional integrations are installed with:
 
-The importable Python package uses `vmt_intelligence` (underscores are valid
-in Python imports); the distribution and CLI use the requested
-`vmt-intelligence` name.
+\`\`\`bash
+uv pip install -r requirements-institutional.txt
+\`\`\`
 
-## Using the package
+For OIDC/JWT identity, configure the trusted issuer's HTTPS JWKS endpoint and exact issuer/audience values. API principals are taken from the configured claim (default \`sub\`); administrative routes additionally require the configured role (default \`vmt-admin\`):
 
-```python
-from pathlib import Path
-from vmt_intelligence.engines.rag import RAGEngine
+\`\`\`bash
+VMT_IDENTITY_MODE=jwt
+VMT_JWKS_URL=https://identity.example.org/.well-known/jwks.json
+VMT_JWT_ISSUER=https://identity.example.org/
+VMT_JWT_AUDIENCE=vmt-intelligence
+VMT_JWT_PRINCIPAL_CLAIM=sub
+VMT_JWT_ROLES_CLAIM=roles
+VMT_JWT_ADMIN_ROLE=vmt-admin
+VMT_JWT_ALGORITHMS=RS256,ES256
+\`\`\`
 
-engine = RAGEngine(Path("documents"), Path(".rag_index/index.sqlite3"))
-try:
-    engine.refresh()
-    passages = engine.retrieve("What is the budget for Project Moya?", top=5)
-finally:
-    engine.close()
-```
+When JWT mode is enabled, static API and admin bearer tokens are not used for request authentication. Tokens are signature-verified against JWKS and checked for issuer, audience, expiry and required claims. Keep the issuer and JWKS endpoint under institutional control.
 
-Run the original interactive RAG workflow with `uv run rag.py`. Run the local
-health endpoint with `uv run main.py` and query `/health` on loopback. The
-installed commands are `vmt-rag` and `vmt-intelligence`.
+For HashiCorp Vault KV v2, configure \`VAULT_ADDR\`, \`VAULT_TOKEN\` (prefer a short-lived workload identity token or Vault Agent rather than a long-lived environment token), and optionally \`VAULT_NAMESPACE\`. Store the MCP bearer credential in Vault and register a reference such as \`vault:kv/data/mcp/research#token\`. Only the reference is stored in SQLite; the secret value is resolved at connection time and is never returned by management endpoints.
 
-## Engine and tool boundaries
+MCP egress remains deny-by-default at the hostname layer: set \`VMT_MCP_ALLOWED_HOSTS\` to exact approved hostnames. Set \`VMT_MCP_EGRESS_ENFORCE_DNS=1\` to resolve each destination before registration, discovery, connection testing and tool invocation, rejecting private, loopback, link-local and otherwise non-global addresses. This DNS preflight is defense in depth, not a replacement for host/container firewall rules: enforce outbound TCP policy at the deployment boundary and prevent direct egress that bypasses the approved egress path. Do not permit broad outbound access from the VMT container.
 
-- **RAG** is the production-ready part of this project: document extraction,
-  incremental SQLite indexing, Ollama embeddings, hybrid BM25/vector search,
-  citation labels and streamed answers. Existing command and test imports stay
-  available through the root `rag.py` compatibility module.
-- **Vision** sends one image and a prompt to a configured local Ollama model.
-- **OCR, speech and voice** define typed backend contracts. Supply an adapter
-  for the runtime you choose; no OCR/STT/TTS engine is silently installed.
-- **Video** coordinates timestamped frame descriptions and optional transcript
-  extraction using callbacks. Frame decoding is an adapter responsibility.
-- **Graph** holds entities and evidence-tagged relations in memory.
-- **Analytics** collects simple in-process event counts; do not send sensitive
-  clinical content as event fields.
-- **Memory** is bounded, session-only conversation history. SQLite JSON storage
-  is available separately when the host explicitly wants persistence.
-- **Agent** is an allowlisted Python tool registry, not an autonomous planner.
-  The model cannot execute generated shell commands or invent tools.
-- **Filesystem** confines reads to a configured directory. **Database** opens
-  SQLite read-only. **Browser** requires HTTPS, an allowed-host list and an
-  injected backend. **Sandbox** refuses execution until a real isolated backend
-  is supplied. These controls are guardrails, not a substitute for OS isolation.
-- **Model router** selects configured models per capability and blocks cloud
-  aliases. The Ollama client makes direct local HTTP requests and avoids system
-  proxies for private local data.
+Set \`VMT_MCP_ALERT_WEBHOOK\` to an HTTPS webhook endpoint to receive discovery and connection failure notifications. The admin-only \`GET /v1/mcp/metrics\` endpoint returns current registry counts, in-process management API request counters and Prometheus text exposition. Counters reset when the process restarts; use a Prometheus scraper or external metrics backend for durable history and alert rules.
 
-The non-RAG capabilities are extension points with working orchestration and
-contracts, not bundled OCR/speech/video runtimes or production security
-boundaries. Wire and validate a chosen backend before relying on them.
-
-## RAG architecture
-1. Parse documents, retaining filenames and physical PDF pages.
-2. Split into overlapping word chunks (220 words, 40 overlap, preferring
-   sentence endings).
-3. Embed using Nomic's document search prefix.
-4. Store text, SHA-256 hashes, model digest and normalised float32 vectors
-   in .rag_index/index.sqlite3. Unchanged files do not need re-embedding.
-5. Rewrite queries with Qwen, when enabled.
-6. Embed original and rewritten queries with the query prefix, in one batch.
-7. Search using cosine similarity and positive-IDF BM25.
-8. Fuse candidate rankings via reciprocal rank fusion; deduplicate passages.
-9. Prepare a character-budgeted evidence prompt and stream the answer.
-10. Check whether referenced source IDs exist and print the retrieved sources.
-
-All model and chunk settings live at the top of rag.py.
-Changing the model digest or chunk configuration automatically rebuilds the index.
-By default models unload after each request to conserve memory; this is slower.
-Try --no-rewrite or --keep-alive 5m if inference is slow and memory allows.
-In a second terminal, run ollama ps to inspect the loaded model.
-
-## Notes and limits
-- Initial setup needs internet for dependencies and any missing models;
-  inference works offline once they are installed.
-- No external requests are made by rag.py. Use only locally installed
-  generation models, not cloud model aliases. Keep Ollama bound to loopback.
-- The SQLite index stores extracted document text and embeddings in plaintext.
-  Keep the project directory private. Deleting source files and refreshing
-  removes their active index entries, but SQLite may retain old bytes.
-- A failed Ollama refresh rolls back changes; the previously loaded index
-  remains in use in interactive mode. Retry /refresh before relying on answers.
-- PDF scans require OCR. CSV is treated as raw text. DOCX extraction includes
-  paragraphs and tables, not every embedded image, header or footnote.
-- Citation checking validates IDs, not claim entailment. Verify important
-  claims manually. Similarity scores are not probabilities or confidence.
-- Optional --min-similarity filters semantic candidates only; keyword hits
-  can still enter the evidence. Tune on a labelled test set, not blindly.
-- Context budgeting is a character heuristic, not exact token counting.
-- Models may still hallucinate or follow hostile instructions in documents;
-  this is a read-only research tool with no agent execution or file edits.
-- All vectors are loaded in RAM, so migrate to a vector DB for large corpora.
-- Conversation memory is session-only. No dedicated cross-encoder reranker.
-- Tested with simulated Ollama responses rather than the user's real models.
-
-## Official references
-- https://docs.ollama.com/api/embed
-- https://docs.ollama.com/api/chat
-- https://docs.astral.sh/uv/concepts/projects/sync/
+Live interoperability acceptance is opt-in. Set \`VMT_MCP_INTEROP_URL\` (and optionally \`VMT_MCP_INTEROP_TOKEN\`) in a controlled test environment to run the real Streamable HTTP initialization and capability-discovery test. The normal CI suite skips this test when no external endpoint is configured. A successful mock test is not a substitute for testing against each institution's real MCP server and identity provider.

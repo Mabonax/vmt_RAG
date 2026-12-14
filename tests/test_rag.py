@@ -6,6 +6,7 @@ import io
 import json
 import numpy as np
 import rag
+from vmt_intelligence.engines import rag as engine_rag
 
 
 class FakeOllama:
@@ -87,6 +88,16 @@ class RAGTests(unittest.TestCase):
         self.assertEqual(result[0][0].source, "moya.txt")
         self.assertGreater(search.bm25.search("VMT-MOYA-001").max(), 0)
 
+    def test_retrieval_filters_sources_before_ranking(self):
+        self.write("moya.txt", "Moya budget R125,000.")
+        self.write("other.txt", "Other project confidential budget R900,000.")
+        self.index.refresh(self.models)
+        search = rag.Search(*self.index.load(), self.client)
+        result = search.retrieve(["budget"], top=5, allowed_sources={"other.txt"})
+        self.assertTrue(result)
+        self.assertEqual({chunk.source for chunk, _ in result}, {"other.txt"})
+        self.assertEqual(search.retrieve(["budget"], allowed_sources=set()), [])
+
     def test_single_document_bm25(self):
         bm25 = rag.BM25([rag.Chunk("a", None, 1, "reference X123")])
         self.assertGreater(bm25.search("X123")[0], 0)
@@ -97,6 +108,10 @@ class RAGTests(unittest.TestCase):
         self.assertIn("PDF page 7", text)
         self.assertEqual(len(sources), 1)
         self.assertEqual(rag.citation_ids("Fact [Source 1]."), {1})
+        media = rag.Chunk("townhall-evidence.md", None, 2,
+                          "- [00:42.000–00:45.000] **SPEECH:** Launch is Monday.")
+        media_context, _ = rag.context_for([(media, 0.8)], 500)
+        self.assertIn("media timestamp 42.000s–45.000s", media_context)
         self.assertEqual(rag.context_for([(passage, 0.9)], 1), ("", []))
 
     def test_empty_search(self):
@@ -117,10 +132,42 @@ class RAGTests(unittest.TestCase):
         pdf.write(self.docs / "scan.pdf")
         self.assertEqual(rag.extract(self.docs / "scan.pdf", self.docs), [])
 
-    def test_stream(self):
-        response = io.BytesIO(b'{"message":{"content":"Hello"},"done":false}\n{"message":{"content":" world"},"done":true}\n')
-        with patch.object(rag.Ollama, "request", return_value=response):
-            self.assertEqual(rag.Ollama().chat("model", "system", "prompt", stream=True), "Hello world")
+    def test_html_json_and_xml_ingestion(self):
+        (self.docs / "brief.html").write_text(
+            "<html><head><title>Ignore title</title><script>secret()</script></head>"
+            "<body><h1>Project Moya</h1><p>Budget R125,000.</p>"
+            "<style>.hidden{display:none}</style></body></html>",
+            encoding="utf-8",
+        )
+        (self.docs / "data.json").write_text(
+            '{"project":"Moya","budget":"R125,000"}', encoding="utf-8"
+        )
+        (self.docs / "policy.xml").write_text(
+            "<policy><name>Records Policy</name><retention>7 years</retention></policy>",
+            encoding="utf-8",
+        )
+        html = rag.extract(self.docs / "brief.html", self.docs)[0].text
+        self.assertIn("Project Moya", html)
+        self.assertIn("Budget R125,000", html)
+        self.assertNotIn("secret()", html)
+        self.assertNotIn(".hidden", html)
+        json_text = rag.extract(self.docs / "data.json", self.docs)[0].text
+        self.assertIn('"budget": "R125,000"', json_text)
+        xml_text = rag.extract(self.docs / "policy.xml", self.docs)[0].text
+        self.assertIn("Records Policy", xml_text)
+        self.assertIn("7 years", xml_text)
+
+    def test_oversized_document_is_rejected_without_indexing(self):
+        self.write("oversized.txt", "this content is larger than the configured test limit")
+        with patch.object(engine_rag, "MAX_DOCUMENT_BYTES", 8):
+            counts = self.index.refresh(self.models)
+        self.assertEqual(counts["failed"], 1)
+        self.assertEqual(self.index.load()[0], [])
+
+    def test_stream_adapter(self):
+        with patch.object(rag.Ollama, "stream_chat", return_value=iter(["Hello", " world"])):
+            with patch("builtins.print"):
+                self.assertEqual(rag.Ollama().chat("model", "system", "prompt", stream=True), "Hello world")
 
     def test_end_to_end_mock(self):
         self.write("moya.txt", "Moya budget R125,000.")

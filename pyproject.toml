@@ -15,3 +15,6 @@ vmt-rag = "vmt_intelligence.engines.rag:main"
 
 [tool.setuptools.packages.find]
 include = ["vmt_intelligence*"]
+
+[tool.setuptools.package-data]
+"vmt_intelligence.api" = ["*.html"]

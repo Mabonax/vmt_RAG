@@ -1,0 +1,2 @@
+# Official MCP Python SDK v2: supports the 2026-07-28 protocol revision.
+mcp>=2.0,<3
