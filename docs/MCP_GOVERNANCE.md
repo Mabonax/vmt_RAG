@@ -186,3 +186,40 @@ snapshots cannot continue calling a revoked server or tool.
 ## Management console
 
 The administrative web console is served at `/admin/mcp`. It is a static client for the `/v1/mcp` management API; the page itself contains no governance data. Enter the administrative bearer token in the page to make authenticated requests. The token is held only in the page's in-memory JavaScript state and is not written to local storage or cookies. Protect the console with the same TLS, network-access and administrator access controls as the API. The console supports server registration, approval, connection checks, discovery, disablement, tool review and risk classification, schema history, principal grants and revocations, approval queue review, and audit inspection.
+
+
+## Institutional integration and operations
+
+### Identity: JWT/JWKS
+
+Install \`requirements-institutional.txt\` and configure \`VMT_IDENTITY_MODE=jwt\`, \`VMT_JWKS_URL\`, \`VMT_JWT_ISSUER\` and \`VMT_JWT_AUDIENCE\`. The verifier uses the issuer's JWKS keys, restricts accepted algorithms to the configured asymmetric algorithms (default RS256 and ES256), validates issuer/audience/expiry/issued-at and requires the configured principal claim. The principal defaults to \`sub\`. Administrative routes require the configured role claim to contain \`vmt-admin\` by default. In JWT mode the legacy static bearer-token maps are not used for API authentication. JWKS rotation is refreshed through the PyJWT JWKS client cache; deploy issuer-side key rotation with an overlap period.
+
+Map institutional groups to VMT principals deliberately. Do not use email addresses as durable principal IDs unless the identity team guarantees their stability. A valid JWT establishes identity; it does not automatically grant access to documents or MCP tools.
+
+### Secrets: HashiCorp Vault KV v2
+
+Configure \`VAULT_ADDR\`, \`VAULT_TOKEN\` and optionally \`VAULT_NAMESPACE\`. A bearer-authenticated MCP server credential reference uses the form \`vault:<mount>/data/<secret-path>#<field>\`, for example \`vault:kv/data/mcp/research#token\`. The resolver reads KV v2's \`data.data\` field at call time. SQLite stores only the reference. Use Vault Agent, workload identity or short-lived scoped tokens in production; do not use a broad static Vault token. Restrict the policy to read only the named secret paths. Secret values must never be copied into logs, audit reasons, tool arguments or browser state.
+
+### Network egress
+
+Every registered MCP host must be an exact member of \`VMT_MCP_ALLOWED_HOSTS\`. Optional strict DNS preflight (\`VMT_MCP_EGRESS_ENFORCE_DNS=1\`) resolves the endpoint before registration, discovery, connection testing and invocation, and rejects non-global destination addresses. This protects against common accidental private-network destinations but cannot pin the address used by a later HTTP connection or defeat DNS rebinding by itself.
+
+Production deployments MUST also enforce outbound network policy outside the Python process: restrict the container/host to approved DNS and approved MCP destinations or an institutional egress proxy, deny metadata endpoints and private infrastructure unless explicitly required, and monitor DNS changes. The application-level allowlist is not a firewall. Validate policy from inside the running container.
+
+### Live interoperability
+
+\`tests/test_mcp_interop.py\` is an opt-in acceptance test for a real Streamable HTTP MCP endpoint. Configure \`VMT_MCP_INTEROP_URL\` and optionally \`VMT_MCP_INTEROP_TOKEN\` in a protected test environment. It initializes a real MCP client session and checks tool/resource/prompt discovery. Add institution-specific acceptance cases for OAuth protected-resource metadata, token audience/scope, tool invocation, resource access, pagination and protocol-version compatibility before production onboarding. Never point CI at a sensitive production MCP server.
+
+### Monitoring and alerting
+
+The admin-authenticated \`GET /v1/mcp/metrics\` endpoint returns server/tool lifecycle gauges, in-process HTTP request counters and Prometheus exposition. Counters are process-local and reset on restart; scrape them into a durable monitoring backend. Configure \`VMT_MCP_ALERT_WEBHOOK\` with an HTTPS endpoint for discovery and connection-test failure notifications. Alert delivery is best-effort and cannot change the outcome of a governance operation. Production alerting should additionally monitor API availability, readiness, Vault lookup failures, JWT/JWKS failures, tool invocation latency/error rates, queue health, certificate expiry, egress-denial events and backup/restore status.
+
+### Production deployment requirements
+
+- Use TLS at the ingress and restrict access to the administrative console and management API.
+- Use Vault workload identity or Vault Agent with narrowly scoped read-only policies.
+- Use a dedicated institutional OIDC client/audience and asymmetric signing keys; plan key rotation.
+- Enforce outbound firewall/proxy policy at the host or container boundary.
+- Run the opt-in live MCP acceptance suite against a non-production representative server.
+- Scrape metrics into Prometheus or an equivalent backend and configure actionable alert routes.
+- Keep the existing single-worker restriction until distributed execution leases and cross-worker revocation/drain coordination are implemented.
