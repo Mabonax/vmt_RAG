@@ -36,6 +36,20 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+async def _safe_mcp_read(operation):
+    """Retry only idempotent MCP discovery/health reads, never tool execution."""
+    attempts = int(os.getenv("VMT_MCP_SAFE_READ_RETRY_ATTEMPTS", "2"))
+    if not 1 <= attempts <= 3:
+        raise ValueError("VMT_MCP_SAFE_READ_RETRY_ATTEMPTS must be between 1 and 3.")
+    for attempt in range(attempts):
+        try:
+            return await operation()
+        except (ConnectionError, TimeoutError, OSError):
+            if attempt + 1 >= attempts:
+                raise
+            await asyncio.sleep(min(0.25 * (2 ** attempt), 1.0))
+
+
 def _json_object(value: Any, label: str) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be a JSON object.")
@@ -653,7 +667,7 @@ class MCPServerRegistry:
             async def probe():
                 async with client_factory(server.endpoint, bearer_token=token) as client:
                     return await client.discover()
-            details = asyncio.run(probe())
+            details = asyncio.run(_safe_mcp_read(probe))
             self.finish_server_call(server_id, success=True, probe_owner=probe_owner)
             latency = max(0, int((time.monotonic() - started) * 1000))
             result = self.record_connection_check(server_id, status="online", latency_ms=latency)
@@ -757,7 +771,7 @@ class MCPServerRegistry:
         try:
             probe_owner = self.begin_server_call(server_id)
             probe_started = True
-            discovered = asyncio.run(fetch())
+            discovered = asyncio.run(_safe_mcp_read(fetch))
             self.finish_server_call(server_id, success=True, probe_owner=probe_owner)
         except Exception as exc:
             if probe_started:
