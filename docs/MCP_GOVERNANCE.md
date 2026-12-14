@@ -120,6 +120,7 @@ All routes below require the configured administrative bearer token.
 | POST | `/v1/mcp/servers/{id}/discover` | Discover tools from an approved server |
 | POST | `/v1/mcp/servers/{id}/disable` | Disable server and its tools/grants |
 | GET | `/v1/mcp/tools` | List discovered tools and approval state |
+| GET | `/v1/mcp/audit` | Read governance decisions and changes |
 | POST | `/v1/mcp/tools/{tool_id}/approve` | Approve a tool with risk and permissions |
 | POST | `/v1/mcp/tools/{tool_id}/grant` | Grant tool permissions to a VMT principal |
 | POST | `/v1/mcp/tools/{tool_id}/revoke-grant` | Revoke a principal grant |
@@ -142,7 +143,9 @@ Content-Type: application/json
 ```
 
 Configure `VMT_MCP_ALLOWED_HOSTS` as a comma-separated exact hostname
-allowlist. Bearer-authenticated discovery requires an injected
+allowlist. Also enforce outbound network egress rules at the host/container
+firewall: hostname allowlisting is not a substitute for DNS/IP egress controls.
+Bearer-authenticated discovery requires an injected
 `mcp_credential_resolver` backed by the deployment secret store. The API does
 not read arbitrary secret paths or persist credential values.
 
