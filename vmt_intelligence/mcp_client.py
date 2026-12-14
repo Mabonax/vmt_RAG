@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import AsyncExitStack
 from typing import Any
+from urllib.parse import urlsplit
 
 
 class MCPRemoteClient:
@@ -19,8 +20,12 @@ class MCPRemoteClient:
         bearer_token: str | None = None,
         timeout_seconds: float = 30.0,
     ):
-        if isinstance(target, str) and not target.startswith(("https://", "http://127.0.0.1", "http://localhost")):
-            raise ValueError("Remote MCP URLs must use HTTPS; HTTP is allowed only for loopback.")
+        if isinstance(target, str):
+            parsed = urlsplit(target)
+            loopback = parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+            if (parsed.scheme != "https" and not (parsed.scheme == "http" and loopback)
+                    or not parsed.hostname or parsed.username or parsed.password or parsed.fragment):
+                raise ValueError("Remote MCP URLs must use HTTPS; HTTP is allowed only for loopback, without embedded credentials or fragments.")
         if timeout_seconds < 1 or timeout_seconds > 300:
             raise ValueError("MCP timeout must be between 1 and 300 seconds.")
         self.target = target
@@ -35,14 +40,15 @@ class MCPRemoteClient:
         except ImportError as exc:
             raise RuntimeError("Install requirements-mcp.txt to enable MCP client support.") from exc
 
-        if isinstance(self.target, str) and self.bearer_token:
+        if isinstance(self.target, str):
             try:
                 import httpx2
                 from mcp.client.streamable_http import streamable_http_client
             except ImportError as exc:
                 raise RuntimeError("The installed MCP SDK is missing its Streamable HTTP dependencies.") from exc
+            headers = {"Authorization": f"Bearer {self.bearer_token}"} if self.bearer_token else {}
             http_client = httpx2.AsyncClient(
-                headers={"Authorization": f"Bearer {self.bearer_token}"},
+                headers=headers,
                 timeout=httpx2.Timeout(self.timeout_seconds, read=max(self.timeout_seconds, 60.0)),
                 follow_redirects=False,
             )
