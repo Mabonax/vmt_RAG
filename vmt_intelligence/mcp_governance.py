@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 import json
 import re
 import sqlite3
+import hashlib
+import time
 from pathlib import Path
 from threading import RLock
 from typing import Any, Callable
@@ -155,6 +157,9 @@ class MCPServerRecord:
     approved_at: str | None
     last_discovered_at: str | None
     last_error: str | None
+    connection_status: str
+    last_checked_at: str | None
+    last_latency_ms: int | None
 
 
 @dataclass(frozen=True)
@@ -190,6 +195,8 @@ class MCPServerRegistry:
                     credential_ref TEXT, created_by TEXT NOT NULL,
                     approved_by TEXT, approved_at TEXT,
                     last_discovered_at TEXT, last_error TEXT,
+                    connection_status TEXT NOT NULL DEFAULT 'unknown', last_checked_at TEXT,
+                    last_latency_ms INTEGER,
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS mcp_tools (
@@ -213,7 +220,33 @@ class MCPServerRegistry:
                     actor TEXT NOT NULL, action TEXT NOT NULL, target_type TEXT NOT NULL,
                     target_id TEXT NOT NULL, reason TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS mcp_discovery_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, server_id TEXT NOT NULL,
+                    actor TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT NOT NULL,
+                    completed_at TEXT NOT NULL, tools_seen INTEGER NOT NULL DEFAULT 0,
+                    error TEXT
+                );
+                CREATE INDEX IF NOT EXISTS mcp_discovery_server_idx
+                    ON mcp_discovery_runs(server_id,id DESC);
+                CREATE TABLE IF NOT EXISTS mcp_tool_schema_versions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, tool_id TEXT NOT NULL,
+                    version INTEGER NOT NULL, schema_hash TEXT NOT NULL,
+                    description TEXT NOT NULL, input_schema TEXT NOT NULL,
+                    discovered_at TEXT NOT NULL, discovered_by TEXT NOT NULL,
+                    UNIQUE(tool_id,version), UNIQUE(tool_id,schema_hash)
+                );
+                CREATE INDEX IF NOT EXISTS mcp_schema_versions_idx
+                    ON mcp_tool_schema_versions(tool_id,version DESC);
             """)
+            # Additive migrations keep existing registry databases compatible.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(mcp_servers)")}
+            for column, definition in (
+                ("connection_status", "TEXT NOT NULL DEFAULT 'unknown'"),
+                ("last_checked_at", "TEXT"),
+                ("last_latency_ms", "INTEGER"),
+            ):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE mcp_servers ADD COLUMN {column} {definition}")
 
     def execution_lock(self, tool_id: str) -> RLock:
         """Return a process-local policy lock shared by invocations and revocations."""
