@@ -1,0 +1,448 @@
+"""Persistent registry and approval gate for outbound MCP servers and tools.
+
+Remote servers are inert records until an administrator approves the server.
+Discovered tools are inert candidates until each tool is separately approved.
+Only approved tools can be projected into VMT's host-owned ToolRegistry.
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+from vmt_intelligence.tools.registry import ToolSpec
+
+
+_NAME = re.compile(r"^[a-zA-Z][a-zA-Z0-9_.-]{0,127}$")
+_ALLOWED_RISKS = {"read", "external", "write", "execution"}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _json_object(value: Any, label: str) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be a JSON object.")
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must contain valid JSON values.") from exc
+    if len(encoded) > 32_000:
+        raise ValueError(f"{label} exceeds the 32 KB limit.")
+    return value
+
+
+def _validate_schema(schema: dict, *, depth: int = 0) -> dict:
+    """Accept a deliberately bounded JSON Schema subset for safe tool projection."""
+    if depth > 8:
+        raise ValueError("Tool schema nesting exceeds the supported depth.")
+    _json_object(schema, "Tool schema")
+    if schema.get("type") != "object":
+        raise ValueError("MCP tool input schema must have object type.")
+    properties = schema.get("properties", {})
+    required = schema.get("required", [])
+    if not isinstance(properties, dict) or len(properties) > 64:
+        raise ValueError("Tool schema has invalid or excessive properties.")
+    if not isinstance(required, list) or any(not isinstance(x, str) for x in required):
+        raise ValueError("Tool schema required must be a string array.")
+    if set(required) - set(properties):
+        raise ValueError("Tool schema requires an undefined property.")
+    clean = {"type": "object", "properties": {}, "required": required,
+             "additionalProperties": False}
+    for name, rule in properties.items():
+        if not isinstance(name, str) or not _NAME.fullmatch(name):
+            raise ValueError("Tool schema contains an invalid property name.")
+        if not isinstance(rule, dict):
+            raise ValueError("Tool property schema must be an object.")
+        kind = rule.get("type")
+        if kind not in {"string", "integer", "number", "boolean", "object", "array"}:
+            raise ValueError(f"Unsupported schema type for property {name}.")
+        allowed = {"type", "description", "enum", "minLength", "maxLength",
+                   "minimum", "maximum", "maxItems", "items", "properties",
+                   "required", "additionalProperties"}
+        if set(rule) - allowed:
+            raise ValueError(f"Tool property {name} uses unsupported schema keywords.")
+        item = {key: rule[key] for key in ("type", "description", "enum", "minLength",
+                "maxLength", "minimum", "maximum", "maxItems") if key in rule}
+        if "description" in item and (not isinstance(item["description"], str) or len(item["description"]) > 1000):
+            raise ValueError("Tool property description is invalid.")
+        if "enum" in item:
+            if not isinstance(item["enum"], list) or len(item["enum"]) > 100:
+                raise ValueError("Tool property enum is invalid.")
+        if kind == "object":
+            nested = dict(rule)
+            nested.setdefault("properties", {})
+            item.update(_validate_schema(nested, depth=depth + 1))
+        elif kind == "array":
+            child = rule.get("items")
+            if not isinstance(child, dict) or child.get("type") not in {"string", "integer", "number", "boolean"}:
+                raise ValueError("Only primitive array items are supported for remote tools.")
+            item["items"] = {k: child[k] for k in ("type", "enum", "minimum", "maximum", "minLength", "maxLength") if k in child}
+            item["maxItems"] = min(int(rule.get("maxItems", 50)), 50)
+        clean["properties"][name] = item
+    return clean
+
+
+@dataclass(frozen=True)
+class MCPServerRecord:
+    id: str
+    name: str
+    endpoint: str
+    transport: str
+    status: str
+    auth_mode: str
+    credential_ref: str | None
+    created_by: str
+    approved_by: str | None
+    approved_at: str | None
+    last_discovered_at: str | None
+    last_error: str | None
+
+
+@dataclass(frozen=True)
+class MCPToolRecord:
+    id: str
+    server_id: str
+    remote_name: str
+    exposed_name: str
+    description: str
+    input_schema: dict
+    status: str
+    risk: str
+    permissions: tuple[str, ...]
+    approved_by: str | None
+    approved_at: str | None
+
+
+class MCPServerRegistry:
+    """SQLite-backed server/tool inventory, policy decisions and audit trail."""
+
+    def __init__(self, database: str | Path, *, allowed_hosts: set[str] | None = None):
+        self.path = Path(database)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.allowed_hosts = {host.lower().strip(".") for host in (allowed_hosts or set())}
+        with self._connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS mcp_servers (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+                    endpoint TEXT NOT NULL, transport TEXT NOT NULL,
+                    status TEXT NOT NULL, auth_mode TEXT NOT NULL,
+                    credential_ref TEXT, created_by TEXT NOT NULL,
+                    approved_by TEXT, approved_at TEXT,
+                    last_discovered_at TEXT, last_error TEXT,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS mcp_tools (
+                    id TEXT PRIMARY KEY, server_id TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+                    remote_name TEXT NOT NULL, exposed_name TEXT NOT NULL UNIQUE,
+                    description TEXT NOT NULL, input_schema TEXT NOT NULL,
+                    status TEXT NOT NULL, risk TEXT NOT NULL, permissions TEXT NOT NULL,
+                    approved_by TEXT, approved_at TEXT, discovered_at TEXT NOT NULL,
+                    UNIQUE(server_id, remote_name)
+                );
+                CREATE INDEX IF NOT EXISTS mcp_tools_server_status_idx ON mcp_tools(server_id, status);
+                CREATE TABLE IF NOT EXISTS mcp_governance_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
+                    actor TEXT NOT NULL, action TEXT NOT NULL, target_type TEXT NOT NULL,
+                    target_id TEXT NOT NULL, reason TEXT NOT NULL
+                );
+            """)
+
+    def _connect(self):
+        db = sqlite3.connect(self.path, timeout=30)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=30000")
+        db.execute("PRAGMA journal_mode=WAL")
+        return _Connection(db)
+
+    def _audit(self, db, actor, action, target_type, target_id, reason):
+        db.execute(
+            "INSERT INTO mcp_governance_audit(created_at,actor,action,target_type,target_id,reason) VALUES(?,?,?,?,?,?)",
+            (_now(), actor[:128], action, target_type, target_id, reason[:1000]),
+        )
+
+    def _endpoint(self, endpoint: str) -> str:
+        if not isinstance(endpoint, str) or len(endpoint) > 2048:
+            raise ValueError("MCP endpoint must be a URL up to 2048 characters.")
+        parsed = urlsplit(endpoint)
+        if parsed.scheme != "https" and not (
+            parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+        ):
+            raise ValueError("Remote MCP endpoints must use HTTPS; HTTP is allowed only on loopback.")
+        if not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
+            raise ValueError("MCP endpoint must have a host and no embedded credentials or fragment.")
+        host = parsed.hostname.lower().strip(".")
+        if self.allowed_hosts and host not in self.allowed_hosts and host not in {"127.0.0.1", "localhost", "::1"}:
+            raise PermissionError("MCP endpoint host is not in the configured allowlist.")
+        if parsed.port and not 1 <= parsed.port <= 65535:
+            raise ValueError("MCP endpoint port is invalid.")
+        return endpoint
+
+    def register_server(self, *, server_id: str, name: str, endpoint: str,
+                        created_by: str, credential_ref: str | None = None,
+                        auth_mode: str = "none", transport: str = "streamable-http") -> MCPServerRecord:
+        if not _NAME.fullmatch(server_id) or not _NAME.fullmatch(name):
+            raise ValueError("Server ID and name must be simple identifiers.")
+        if transport != "streamable-http":
+            raise ValueError("Only Streamable HTTP is supported for centrally registered remote servers.")
+        if auth_mode not in {"none", "bearer"}:
+            raise ValueError("auth_mode must be none or bearer.")
+        if auth_mode == "bearer" and (not credential_ref or not _NAME.fullmatch(credential_ref)):
+            raise ValueError("Bearer authentication requires a credential vault reference.")
+        if auth_mode == "none" and credential_ref:
+            raise ValueError("Do not attach a credential reference to an unauthenticated server.")
+        endpoint = self._endpoint(endpoint)
+        now = _now()
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO mcp_servers
+                (id,name,endpoint,transport,status,auth_mode,credential_ref,created_by,created_at,updated_at)
+                VALUES(?,?,?,?, 'pending', ?, ?, ?, ?, ?)""",
+                (server_id, name, endpoint, transport, auth_mode, credential_ref, created_by, now, now),
+            )
+            self._audit(db, created_by, "server.register", "server", server_id, "Awaiting administrative approval.")
+        return self.get_server(server_id)
+
+    @staticmethod
+    def _server(row):
+        return MCPServerRecord(**{key: row[key] for key in MCPServerRecord.__dataclass_fields__})
+
+    @staticmethod
+    def _tool(row):
+        return MCPToolRecord(
+            id=row["id"], server_id=row["server_id"], remote_name=row["remote_name"],
+            exposed_name=row["exposed_name"], description=row["description"],
+            input_schema=json.loads(row["input_schema"]), status=row["status"],
+            risk=row["risk"], permissions=tuple(json.loads(row["permissions"])),
+            approved_by=row["approved_by"], approved_at=row["approved_at"],
+        )
+
+    def get_server(self, server_id: str) -> MCPServerRecord | None:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM mcp_servers WHERE id=?", (server_id,)).fetchone()
+        return self._server(row) if row else None
+
+    def list_servers(self) -> list[MCPServerRecord]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM mcp_servers ORDER BY name").fetchall()
+        return [self._server(row) for row in rows]
+
+    def approve_server(self, server_id: str, *, actor: str, reason: str) -> MCPServerRecord:
+        if not reason.strip():
+            raise ValueError("An approval reason is required.")
+        now = _now()
+        with self._connect() as db:
+            changed = db.execute(
+                "UPDATE mcp_servers SET status='approved',approved_by=?,approved_at=?,last_error=NULL,updated_at=? WHERE id=? AND status IN ('pending','disabled')",
+                (actor, now, now, server_id),
+            ).rowcount
+            if not changed:
+                raise ValueError("Server does not exist or is not eligible for approval.")
+            self._audit(db, actor, "server.approve", "server", server_id, reason)
+        return self.get_server(server_id)
+
+    def disable_server(self, server_id: str, *, actor: str, reason: str) -> None:
+        if not reason.strip():
+            raise ValueError("A disable reason is required.")
+        with self._connect() as db:
+            changed = db.execute("UPDATE mcp_servers SET status='disabled',updated_at=? WHERE id=?",
+                                 (_now(), server_id)).rowcount
+            if not changed:
+                raise ValueError("Unknown MCP server.")
+            db.execute("UPDATE mcp_tools SET status='disabled' WHERE server_id=?", (server_id,))
+            self._audit(db, actor, "server.disable", "server", server_id, reason)
+
+    def record_discovery(self, server_id: str, tools: list[dict], *, actor: str) -> list[MCPToolRecord]:
+        server = self.get_server(server_id)
+        if server is None or server.status != "approved":
+            raise PermissionError("Only an approved MCP server may be discovered.")
+        if len(tools) > 200:
+            raise ValueError("MCP server advertised too many tools.")
+        now = _now()
+        seen = set()
+        results = []
+        with self._connect() as db:
+            for tool in tools:
+                remote_name = tool.get("name")
+                description = tool.get("description") or ""
+                if not isinstance(remote_name, str) or not _NAME.fullmatch(remote_name):
+                    continue
+                if remote_name in seen:
+                    continue
+                seen.add(remote_name)
+                if not isinstance(description, str):
+                    description = ""
+                description = description[:2000]
+                schema = _validate_schema(tool.get("inputSchema") or {"type": "object", "properties": {}})
+                exposed_name = f"mcp_{server.id}_{remote_name}".replace("-", "_").replace(".", "_")
+                if not exposed_name.isidentifier() or len(exposed_name) > 128:
+                    raise ValueError("Exposed tool name is too long or invalid.")
+                existing = db.execute(
+                    "SELECT id,status,risk,permissions,approved_by,approved_at FROM mcp_tools WHERE server_id=? AND remote_name=?",
+                    (server_id, remote_name),
+                ).fetchone()
+                if existing:
+                    # Any changed schema invalidates approval and requires re-review.
+                    prior = db.execute("SELECT input_schema,description FROM mcp_tools WHERE id=?",
+                                       (existing["id"],)).fetchone()
+                    changed = prior["input_schema"] != json.dumps(schema, sort_keys=True) or prior["description"] != description
+                    status = "pending" if changed else existing["status"]
+                    approved_by = None if changed else existing["approved_by"]
+                    approved_at = None if changed else existing["approved_at"]
+                    db.execute(
+                        """UPDATE mcp_tools SET exposed_name=?,description=?,input_schema=?,status=?,
+                           approved_by=?,approved_at=?,discovered_at=? WHERE id=?""",
+                        (exposed_name, description, json.dumps(schema, sort_keys=True), status,
+                         approved_by, approved_at, now, existing["id"]),
+                    )
+                    tool_id = existing["id"]
+                else:
+                    tool_id = f"{server_id}:{remote_name}"
+                    db.execute(
+                        """INSERT INTO mcp_tools
+                        (id,server_id,remote_name,exposed_name,description,input_schema,status,risk,permissions,discovered_at)
+                        VALUES(?,?,?,?,?,?,'pending','external',?,?,?)""",
+                        (tool_id, server_id, remote_name, exposed_name, description,
+                         json.dumps(schema, sort_keys=True), json.dumps([f"mcp:server:{server_id}", f"mcp:tool:{tool_id}"]), now),
+                    )
+                row = db.execute("SELECT * FROM mcp_tools WHERE id=?", (tool_id,)).fetchone()
+                results.append(self._tool(row))
+            db.execute("UPDATE mcp_servers SET last_discovered_at=?,last_error=NULL,updated_at=? WHERE id=?",
+                       (now, now, server_id))
+            self._audit(db, actor, "server.discover", "server", server_id,
+                        f"Discovered {len(results)} candidate tool(s); candidates require individual approval.")
+        return results
+
+    def list_tools(self, *, server_id: str | None = None, status: str | None = None) -> list[MCPToolRecord]:
+        query, args, where = "SELECT * FROM mcp_tools", [], []
+        if server_id:
+            where.append("server_id=?"); args.append(server_id)
+        if status:
+            where.append("status=?"); args.append(status)
+        if where:
+            query += " WHERE " + " AND ".join(where)
+        query += " ORDER BY server_id,remote_name"
+        with self._connect() as db:
+            rows = db.execute(query, args).fetchall()
+        return [self._tool(row) for row in rows]
+
+    def approve_tool(self, tool_id: str, *, actor: str, reason: str,
+                     risk: str = "external", permissions: tuple[str, ...] | None = None) -> MCPToolRecord:
+        if not reason.strip() or risk not in _ALLOWED_RISKS:
+            raise ValueError("Approval requires a reason and valid risk class.")
+        now = _now()
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT t.*,s.status AS server_status FROM mcp_tools t
+                   JOIN mcp_servers s ON s.id=t.server_id WHERE t.id=?""", (tool_id,)
+            ).fetchone()
+            if row is None or row["server_status"] != "approved" or row["status"] == "disabled":
+                raise PermissionError("Tool's server must be approved and tool must be enabled.")
+            granted = tuple(sorted(set(permissions or tuple(json.loads(row["permissions"])))))
+            if not granted or any(not isinstance(p, str) or not _NAME.fullmatch(p.replace(":", "_")) for p in granted):
+                raise ValueError("At least one valid VMT permission is required.")
+            db.execute(
+                "UPDATE mcp_tools SET status='approved',risk=?,permissions=?,approved_by=?,approved_at=? WHERE id=?",
+                (risk, json.dumps(granted), actor, now, tool_id),
+            )
+            self._audit(db, actor, "tool.approve", "tool", tool_id,
+                        f"{reason}; risk={risk}; permissions={','.join(granted)}")
+        return next(item for item in self.list_tools() if item.id == tool_id)
+
+    def revoke_tool(self, tool_id: str, *, actor: str, reason: str) -> None:
+        if not reason.strip():
+            raise ValueError("A revocation reason is required.")
+        with self._connect() as db:
+            changed = db.execute("UPDATE mcp_tools SET status='revoked' WHERE id=?", (tool_id,)).rowcount
+            if not changed:
+                raise ValueError("Unknown MCP tool.")
+            self._audit(db, actor, "tool.revoke", "tool", tool_id, reason)
+
+    def audit_events(self, *, limit: int = 100) -> list[dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT created_at,actor,action,target_type,target_id,reason FROM mcp_governance_audit ORDER BY id DESC LIMIT ?",
+                (max(1, min(limit, 500)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+
+class _Connection:
+    """Small sqlite connection context that commits or rolls back and always closes."""
+    def __init__(self, db):
+        self.db = db
+    def __enter__(self):
+        return self.db
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if exc_type is None:
+                self.db.commit()
+            else:
+                self.db.rollback()
+        finally:
+            self.db.close()
+
+
+class MCPToolGovernance:
+    """Project individually approved remote tools into the existing VMT ToolRegistry."""
+
+    def __init__(self, registry: MCPServerRegistry, *, credential_resolver: Callable[[str], str] | None = None,
+                 client_factory: Callable[..., Any] | None = None):
+        self.registry = registry
+        self.credential_resolver = credential_resolver or (lambda _ref: None)
+        self.client_factory = client_factory
+
+    def approved_tool_spec(self, tool_id: str) -> ToolSpec:
+        tool = next((item for item in self.registry.list_tools() if item.id == tool_id), None)
+        if tool is None or tool.status != "approved":
+            raise PermissionError("Remote MCP tool has not been individually approved.")
+        server = self.registry.get_server(tool.server_id)
+        if server is None or server.status != "approved":
+            raise PermissionError("Remote MCP server is not approved.")
+        if self.client_factory is None:
+            from vmt_intelligence.mcp_client import MCPRemoteClient
+            factory = MCPRemoteClient
+        else:
+            factory = self.client_factory
+
+        def invoke(**arguments):
+            async def run():
+                token = None
+                if server.auth_mode == "bearer":
+                    token = self.credential_resolver(server.credential_ref)
+                    if not token:
+                        raise PermissionError("Configured MCP credential is unavailable.")
+                async with factory(server.endpoint, bearer_token=token) as client:
+                    return await client.call_tool(tool.remote_name, arguments)
+            # ToolExecutor invokes handlers in its bounded worker thread.
+            result = asyncio.run(run())
+            if getattr(result, "is_error", False):
+                raise RuntimeError("Remote MCP tool returned an error.")
+            content = getattr(result, "content", None)
+            if content is None:
+                return result
+            return [
+                {"type": getattr(item, "type", "unknown"),
+                 "text": getattr(item, "text", None)}
+                for item in content
+            ]
+
+        return ToolSpec(
+            name=tool.exposed_name,
+            description=f"[Approved MCP: {server.name}] {tool.description}"[:2000],
+            handler=invoke,
+            parameters=tool.input_schema,
+            group=f"mcp:{server.id}",
+            risk=tool.risk,
+            permissions=tool.permissions,
+            timeout_seconds=30.0,
+            max_result_chars=12000,
+        )
