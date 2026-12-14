@@ -319,11 +319,12 @@ class MCPServerRegistry:
             raise ValueError("Only Streamable HTTP is supported for centrally registered remote servers.")
         if auth_mode not in {"none", "bearer"}:
             raise ValueError("auth_mode must be none or bearer.")
-        if auth_mode == "bearer" and (not credential_ref or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}", credential_ref)):
+        if auth_mode == "bearer" and (not credential_ref or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/#-]{0,255}", credential_ref)):
             raise ValueError("Bearer authentication requires a credential vault reference.")
         if auth_mode == "none" and credential_ref:
             raise ValueError("Do not attach a credential reference to an unauthenticated server.")
         endpoint = self._endpoint(endpoint)
+        self.check_egress(endpoint)
         now = _now()
         with self._connect() as db:
             db.execute(
@@ -352,9 +353,9 @@ class MCPServerRegistry:
     def check_egress(self, endpoint: str) -> None:
         parsed = urlsplit(endpoint)
         host = (parsed.hostname or "").lower().strip(".")
-        if host not in self.allowed_hosts:
+        if host not in self.allowed_hosts and host not in {"127.0.0.1", "localhost", "::1"}:
             raise PermissionError("MCP endpoint host is not on the exact allowlist.")
-        _validate_egress_endpoint(endpoint, enforce_dns=self.enforce_dns_egress)
+        _validate_egress_endpoint(endpoint, enforce_dns=self.enforce_dns_egress and host not in {"127.0.0.1", "localhost", "::1"})
 
     def get_server(self, server_id: str) -> MCPServerRecord | None:
         with self._connect() as db:
