@@ -360,3 +360,47 @@ class MCPAdminConsoleTests(unittest.TestCase):
         self.assertEqual(client.get("/v1/mcp/servers", headers={
             "Authorization": "Bearer user-token",
         }).status_code, 401)
+
+
+class InstitutionalIntegrationTests(unittest.TestCase):
+    def test_jwt_identity_mode_maps_principal_and_requires_admin_role(self):
+        import os
+        from unittest.mock import patch
+
+        class FakeIdentity:
+            def __init__(self, **kwargs):
+                pass
+            def authenticate(self, token):
+                if token == "user-jwt":
+                    return "department.user", {"vmt-user"}
+                if token == "admin-jwt":
+                    return "security.admin", {"vmt-admin"}
+                raise PermissionError("bad token")
+            def is_admin(self, roles):
+                return "vmt-admin" in roles
+
+        with patch.dict(os.environ, {
+            "VMT_IDENTITY_MODE": "jwt",
+            "VMT_JWKS_URL": "https://identity.example.org/.well-known/jwks.json",
+            "VMT_JWT_ISSUER": "https://identity.example.org/",
+            "VMT_JWT_AUDIENCE": "vmt-intelligence",
+        }), patch("vmt_intelligence.api.app.InstitutionalIdentityProvider", FakeIdentity):
+            client = TestClient(create_app(engine=FakeEngine(), api_token=None, admin_token=None))
+            self.assertEqual(client.get("/v1/capabilities", headers={
+                "Authorization": "Bearer user-jwt",
+            }).status_code, 200)
+            self.assertEqual(client.get("/v1/mcp/servers", headers={
+                "Authorization": "Bearer user-jwt",
+            }).status_code, 403)
+            self.assertEqual(client.get("/v1/mcp/servers", headers={
+                "Authorization": "Bearer admin-jwt",
+            }).status_code, 200)
+
+    def test_mcp_metrics_endpoint_is_admin_only_and_reports_counts(self):
+        client = TestClient(create_app(engine=FakeEngine(), api_token="user", admin_token="admin"))
+        client.get("/v1/mcp/servers", headers={"Authorization": "Bearer admin"})
+        denied = client.get("/v1/mcp/metrics", headers={"Authorization": "Bearer user"})
+        self.assertEqual(denied.status_code, 401)
+        response = client.get("/v1/mcp/metrics", headers={"Authorization": "Bearer admin"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("vmt_mcp_http_requests_total", response.json()["prometheus"])
