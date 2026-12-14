@@ -1,6 +1,6 @@
 """Hardened local-first HTTP API for VMT Intelligence.
 
-Protected endpoints require VMT_API_TOKEN. /health is intentionally public.
+Protected endpoints use static bearer tokens or configured institutional JWT/JWKS identity. /health is intentionally public.
 Keep the listener on loopback or put it behind an authenticated TLS gateway.
 """
 from __future__ import annotations
@@ -18,11 +18,14 @@ import tempfile
 from threading import RLock
 from time import monotonic
 from types import SimpleNamespace
-from typing import Annotated
+from typing import Annotated, Callable
+from dataclasses import asdict
 from uuid import uuid4
+from urllib.request import Request as URLRequest, urlopen
+from vmt_intelligence.institutional import InstitutionalIdentityProvider, VaultCredentialResolver, bearer_value
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator
@@ -31,6 +34,7 @@ from vmt_intelligence.engines.rag import RAGEngine, SYSTEM, citation_ids, contex
 from vmt_intelligence.engines.agent import Agent
 from vmt_intelligence.models.ollama_client import OllamaClient
 from vmt_intelligence.tools.registry import ToolAuditLog, ToolExecutor, ToolRegistry, ToolSpec
+from vmt_intelligence.mcp_governance import MCPServerRegistry, MCPToolGovernance
 from vmt_intelligence.tools import builtin as builtin_tools
 from vmt_intelligence.models.model_router import ModelRouter
 from vmt_intelligence.models.ollama_client import OllamaError
@@ -108,6 +112,28 @@ class DocumentAccessRequest(BaseModel):
     principals: list[str] = Field(max_length=100)
 
 
+class MCPServerRegisterRequest(BaseModel):
+    server_id: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
+    name: str = Field(min_length=1, max_length=128)
+    endpoint: str = Field(min_length=8, max_length=2048)
+    auth_mode: str = Field(default="none", pattern=r"^(none|bearer)$")
+    credential_ref: str | None = Field(default=None, max_length=256)
+
+
+class MCPApprovalRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+class MCPToolApprovalRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=1000)
+    risk: str = Field(default="external", pattern=r"^(read|external|write|execution)$")
+    permissions: list[str] = Field(default_factory=list, max_length=30)
+
+
+class MCPToolGrantRequest(BaseModel):
+    principal: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9._:-]+$")
+    reason: str = Field(min_length=3, max_length=1000)
+
 
 def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                api_token: str | None = None, admin_token: str | None = None,
@@ -119,7 +145,9 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                speech_engine: SpeechEngine | None = None,
                vision_engine: VisionEngine | None = None,
                ocr_engine: OCREngine | None = None,
-               voice_engine: VoiceEngine | None = None) -> FastAPI:
+               voice_engine: VoiceEngine | None = None,
+               mcp_registry: MCPServerRegistry | None = None,
+               mcp_credential_resolver: Callable[[str], str] | None = None) -> FastAPI:
     """Create an API. Unauthenticated access is opt-in for isolated tests only."""
     documents_root = document_store.documents_root if document_store else Path(os.getenv("VMT_DOCUMENTS", "documents")).resolve()
     archive_root = document_store.archive_root if document_store else Path(os.getenv("VMT_ARCHIVE", "document-archive")).resolve()
@@ -202,9 +230,49 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
     if not principal_map and token:
         principal_map[token] = "default"
 
+    identity_provider = None
+    if os.getenv("VMT_IDENTITY_MODE", "static").strip().lower() == "jwt":
+        identity_provider = InstitutionalIdentityProvider(
+            jwks_url=os.getenv("VMT_JWKS_URL", ""),
+            issuer=os.getenv("VMT_JWT_ISSUER", ""),
+            audience=os.getenv("VMT_JWT_AUDIENCE", ""),
+            principal_claim=os.getenv("VMT_JWT_PRINCIPAL_CLAIM", "sub"),
+            roles_claim=os.getenv("VMT_JWT_ROLES_CLAIM", "roles"),
+            admin_role=os.getenv("VMT_JWT_ADMIN_ROLE", "vmt-admin"),
+            algorithms=tuple(x.strip() for x in os.getenv("VMT_JWT_ALGORITHMS", "RS256,ES256").split(",") if x.strip()),
+        )
+    mcp_credential_resolver = mcp_credential_resolver or VaultCredentialResolver()
+    mcp_metric_lock = RLock()
+    mcp_http_metrics: dict[tuple[str, str], int] = {}
+    mcp_alert_webhook = os.getenv("VMT_MCP_ALERT_WEBHOOK", "").strip()
+
+    def emit_mcp_alert(event: str, details: dict) -> None:
+        if not mcp_alert_webhook:
+            return
+        if not mcp_alert_webhook.startswith("https://"):
+            return
+        payload = json.dumps({"source": "vmt-intelligence", "event": event,
+                              "timestamp": __import__("datetime").datetime.now(
+                                  __import__("datetime").timezone.utc).isoformat(),
+                              "details": details}, ensure_ascii=False).encode("utf-8")
+        try:
+            request = URLRequest(mcp_alert_webhook, data=payload,
+                                 headers={"Content-Type": "application/json"}, method="POST")
+            with urlopen(request, timeout=2) as response:
+                response.read(256)
+        except Exception:
+            # Alert delivery must never turn a governance operation into success/failure.
+            return
+
     def resolve_principal(supplied: str | None) -> str:
         if allow_unauthenticated:
             return "default"
+        if identity_provider is not None:
+            try:
+                principal, roles = identity_provider.authenticate(bearer_value(supplied))
+                return principal
+            except PermissionError as exc:
+                raise HTTPException(status_code=401, detail=str(exc)) from exc
         scheme, separator, credentials = (supplied or "").partition(" ")
         candidate = credentials.strip() if separator and scheme.casefold() == "bearer" else ""
         if any(character.isspace() for character in candidate):
@@ -223,7 +291,16 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         return principal
 
     def authorize_admin(request: Request, authorization: Annotated[str | None, Header()] = None) -> str:
-        check_token(authorization, privileged_token, "Administrative API authentication")
+        if identity_provider is not None and not allow_unauthenticated:
+            try:
+                principal, roles = identity_provider.authenticate(bearer_value(authorization))
+            except PermissionError as exc:
+                raise HTTPException(status_code=401, detail=str(exc)) from exc
+            if not identity_provider.is_admin(roles):
+                raise HTTPException(status_code=403, detail="Institutional administrator role required.")
+            request.state.authenticated_principal = principal
+        else:
+            check_token(authorization, privileged_token, "Administrative API authentication")
         consume_rate_limit(request)
         return "admin"
 
@@ -248,13 +325,19 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         if not request_id or len(request_id) > 80 or any(ord(c) < 33 for c in request_id):
             request_id = uuid4().hex
         request.state.request_id = request_id
+        started_at = monotonic()
         try:
             response = await call_next(request)
         except Exception:
             response = JSONResponse(status_code=500, content={
                 "detail": "Internal server error.", "request_id": request_id
             })
+        if request.url.path.startswith("/v1/mcp/"):
+            with mcp_metric_lock:
+                key = (request.method, str(response.status_code))
+                mcp_http_metrics[key] = mcp_http_metrics.get(key, 0) + 1
         response.headers["X-Request-ID"] = request_id
+        response.headers["X-Response-Time-Ms"] = str(max(0, int((monotonic() - started_at) * 1000)))
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -264,6 +347,11 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
         return JSONResponse(status_code=503, content={
             "detail": "The configured local model service is unavailable or returned an invalid response."
         })
+
+    @app.get("/admin/mcp", include_in_schema=False)
+    def mcp_admin_console():
+        """Serve the static MCP governance console; all data/actions remain admin-authenticated API calls."""
+        return FileResponse(Path(__file__).with_name("mcp_admin.html"), media_type="text/html")
 
     @app.get("/health")
     def health():
@@ -894,6 +982,246 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
             ))
     tool_audit = ToolAuditLog(tool_audit_path or os.getenv("VMT_TOOL_AUDIT_DB", ".rag_index/tool_audit.sqlite3"))
     tool_executor = ToolExecutor(tool_registry, tool_audit)
+    allowed_mcp_hosts = {
+        item.strip().lower().strip(".")
+        for item in os.getenv("VMT_MCP_ALLOWED_HOSTS", "").split(",")
+        if item.strip()
+    }
+    mcp_servers = mcp_registry or MCPServerRegistry(
+        os.getenv("VMT_MCP_REGISTRY_DB", ".rag_index/mcp_registry.sqlite3"),
+        allowed_hosts=allowed_mcp_hosts,
+    )
+    mcp_governance = MCPToolGovernance(
+        mcp_servers, credential_resolver=mcp_credential_resolver,
+        on_invocation_failure=lambda event: emit_mcp_alert("mcp.tool.invocation.failure", event),
+    )
+
+    @app.get("/v1/mcp/metrics", dependencies=[Depends(authorize_admin)])
+    def mcp_operational_metrics():
+        with mcp_metric_lock:
+            request_counts = dict(mcp_http_metrics)
+        servers = mcp_servers.list_servers()
+        tools = mcp_servers.list_tools()
+        events = mcp_servers.audit_events(limit=500)
+        invocations = mcp_servers.invocation_metrics()
+        lines = [
+            "# HELP vmt_mcp_servers Registered MCP servers by lifecycle status.",
+            "# TYPE vmt_mcp_servers gauge",
+        ]
+        for state in ("pending", "approved", "disabled"):
+            lines.append(f'vmt_mcp_servers{{status="{state}"}} {sum(1 for item in servers if item.status == state)}')
+        lines.extend(["# HELP vmt_mcp_tools Discovered MCP tools by lifecycle status.",
+                      "# TYPE vmt_mcp_tools gauge"])
+        for state in ("pending", "approved", "revoked", "disabled"):
+            lines.append(f'vmt_mcp_tools{{status="{state}"}} {sum(1 for item in tools if item.status == state)}')
+        lines.extend(["# HELP vmt_mcp_http_requests_total MCP management API requests by method and status.",
+                      "# TYPE vmt_mcp_http_requests_total counter"])
+        for (method, status), count in sorted(request_counts.items()):
+            lines.append(f'vmt_mcp_http_requests_total{{method="{method}",status="{status}"}} {count}')
+        lines.extend(["# HELP vmt_mcp_tool_invocations_total MCP tool invocations by outcome.",
+                      "# TYPE vmt_mcp_tool_invocations_total counter"])
+        for outcome in ("success", "error", "blocked"):
+            lines.append(f'vmt_mcp_tool_invocations_total{{outcome="{outcome}"}} {invocations[outcome + "s" if outcome == "error" else outcome]}')
+        lines.append(f"vmt_mcp_tool_invocation_average_duration_ms {invocations['average_duration_ms']}")
+        lines.append(f"vmt_mcp_governance_audit_events_sampled {len(events)}")
+        return JSONResponse({"servers": len(servers), "tools": len(tools),
+                             "pending_servers": sum(1 for x in servers if x.status == "pending"),
+                             "pending_tools": sum(1 for x in tools if x.status == "pending"),
+                             "http_requests": [{"method": k[0], "status": k[1], "count": v}
+                                               for k, v in sorted(request_counts.items())],
+                             "invocations": invocations,
+                             "prometheus": "\n".join(lines) + "\n"})
+
+    @app.get("/v1/mcp/metrics/prometheus", dependencies=[Depends(authorize_admin)])
+    def mcp_prometheus_metrics():
+        payload = mcp_operational_metrics()
+        return PlainTextResponse(
+            json.loads(payload.body.decode("utf-8"))["prometheus"],
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
+    @app.get("/v1/mcp/servers", dependencies=[Depends(authorize_admin)])
+    def list_mcp_servers():
+        return {"servers": [asdict(item) for item in mcp_servers.list_servers()]}
+
+    @app.post("/v1/mcp/servers", status_code=201, dependencies=[Depends(authorize_admin)])
+    def register_mcp_server(payload: MCPServerRegisterRequest):
+        try:
+            item = mcp_servers.register_server(
+                server_id=payload.server_id, name=payload.name,
+                endpoint=payload.endpoint, created_by="admin",
+                auth_mode=payload.auth_mode, credential_ref=payload.credential_ref,
+            )
+            return asdict(item)
+        except (ValueError, PermissionError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            if "UNIQUE constraint failed" in str(exc):
+                raise HTTPException(status_code=409, detail="MCP server ID or name already exists.") from exc
+            raise
+
+    @app.post("/v1/mcp/servers/{server_id}/approve", dependencies=[Depends(authorize_admin)])
+    def approve_mcp_server(server_id: str, payload: MCPApprovalRequest):
+        try:
+            return asdict(mcp_servers.approve_server(
+                server_id, actor="admin", reason=payload.reason,
+            ))
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/v1/mcp/servers/{server_id}/discover", dependencies=[Depends(authorize_admin)])
+    def discover_mcp_server(server_id: str):
+        try:
+            tools = mcp_servers.discover_server(
+                server_id, actor="admin",
+                credential_resolver=mcp_credential_resolver,
+            )
+            # Remove stale snapshots for pending, changed, revoked or disabled tools.
+            for item in mcp_servers.list_tools(server_id=server_id):
+                if item.status != "approved":
+                    tool_registry.unregister(item.exposed_name)
+                elif tool_registry.get(item.exposed_name) is None:
+                    tool_registry.register(mcp_governance.approved_tool_spec(item.id))
+            return {"tools": [asdict(item) for item in tools],
+                    "notice": "Discovered tools remain pending until individually approved."}
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            emit_mcp_alert("mcp.discovery.failure", {"server_id": server_id, "error_type": type(exc).__name__})
+            raise HTTPException(status_code=502, detail="MCP server discovery failed.") from exc
+
+    @app.post("/v1/mcp/servers/{server_id}/disable", dependencies=[Depends(authorize_admin)])
+    def disable_mcp_server(server_id: str, payload: MCPApprovalRequest):
+        try:
+            mcp_servers.disable_server(server_id, actor="admin", reason=payload.reason)
+            for item in mcp_servers.list_tools(server_id=server_id):
+                tool_registry.unregister(item.exposed_name)
+            return {"server_id": server_id, "status": "disabled"}
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/v1/mcp/approvals", dependencies=[Depends(authorize_admin)])
+    def list_mcp_approval_queue():
+        return mcp_servers.approval_queue()
+
+    @app.get("/v1/mcp/servers/{server_id}/health", dependencies=[Depends(authorize_admin)])
+    def get_mcp_server_health(server_id: str):
+        item = mcp_servers.get_server(server_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="Unknown MCP server.")
+        return {
+            "server_id": item.id, "status": item.status,
+            "connection_status": item.connection_status,
+            "last_checked_at": item.last_checked_at,
+            "last_latency_ms": item.last_latency_ms,
+            "last_discovered_at": item.last_discovered_at,
+            "last_error": item.last_error,
+        }
+
+    @app.post("/v1/mcp/servers/{server_id}/test-connection", dependencies=[Depends(authorize_admin)])
+    def test_mcp_server_connection(server_id: str):
+        try:
+            result = mcp_servers.test_connection(
+                server_id, credential_resolver=mcp_credential_resolver,
+            )
+            if result.get("connection_status") != "online":
+                emit_mcp_alert("mcp.connection.failure", result)
+            return result
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/v1/mcp/servers/{server_id}/discovery-history", dependencies=[Depends(authorize_admin)])
+    def get_mcp_discovery_history(server_id: str, limit: int = 50):
+        if mcp_servers.get_server(server_id) is None:
+            raise HTTPException(status_code=404, detail="Unknown MCP server.")
+        return {"history": mcp_servers.discovery_history(server_id, limit=limit)}
+
+    @app.get("/v1/mcp/tools/{tool_id}/schema-versions", dependencies=[Depends(authorize_admin)])
+    def get_mcp_tool_schema_versions(tool_id: str):
+        if not any(item.id == tool_id for item in mcp_servers.list_tools()):
+            raise HTTPException(status_code=404, detail="Unknown MCP tool.")
+        return {"versions": mcp_servers.schema_versions(tool_id)}
+
+    @app.get("/v1/mcp/principals", dependencies=[Depends(authorize_admin)])
+    def list_mcp_principals():
+        return {"principals": mcp_servers.principals()}
+
+    @app.get("/v1/mcp/principals/{principal}/grants", dependencies=[Depends(authorize_admin)])
+    def list_mcp_principal_grants(principal: str):
+        return {
+            "principal": principal,
+            "grants": mcp_servers.principal_grants(principal),
+            "permissions": sorted(mcp_servers.permissions_for_principal(principal)),
+        }
+
+    @app.get("/v1/mcp/grants", dependencies=[Depends(authorize_admin)])
+    def list_mcp_grants(principal: str | None = None):
+        return {"grants": mcp_servers.principal_grants(principal)}
+
+    @app.get("/v1/mcp/tools", dependencies=[Depends(authorize_admin)])
+    def list_mcp_tools(server_id: str | None = None, status: str | None = None):
+        return {"tools": [asdict(item) for item in mcp_servers.list_tools(
+            server_id=server_id, status=status,
+        )]}
+
+    @app.post("/v1/mcp/tools/{tool_id}/approve", dependencies=[Depends(authorize_admin)])
+    def approve_mcp_tool(tool_id: str, payload: MCPToolApprovalRequest):
+        try:
+            item = mcp_servers.approve_tool(
+                tool_id, actor="admin", reason=payload.reason,
+                risk=payload.risk,
+                permissions=tuple(payload.permissions) if payload.permissions else None,
+            )
+            tool_registry.unregister(item.exposed_name)
+            tool_registry.register(mcp_governance.approved_tool_spec(tool_id))
+            return asdict(item)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/v1/mcp/tools/{tool_id}/grant", dependencies=[Depends(authorize_admin)])
+    def grant_mcp_tool(tool_id: str, payload: MCPToolGrantRequest):
+        try:
+            mcp_servers.grant_tool(
+                tool_id, principal=payload.principal, actor="admin",
+                reason=payload.reason,
+            )
+            return {"tool_id": tool_id, "principal": payload.principal, "granted": True}
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/v1/mcp/tools/{tool_id}/revoke", dependencies=[Depends(authorize_admin)])
+    def revoke_mcp_tool(tool_id: str, payload: MCPApprovalRequest):
+        try:
+            mcp_servers.revoke_tool(tool_id, actor="admin", reason=payload.reason)
+            item = next((entry for entry in mcp_servers.list_tools() if entry.id == tool_id), None)
+            if item:
+                tool_registry.unregister(item.exposed_name)
+            return {"tool_id": tool_id, "status": "revoked"}
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/v1/mcp/tools/{tool_id}/revoke-grant", dependencies=[Depends(authorize_admin)])
+    def revoke_mcp_tool_grant(tool_id: str, payload: MCPToolGrantRequest):
+        try:
+            mcp_servers.revoke_tool_grant(
+                tool_id, principal=payload.principal, actor="admin",
+                reason=payload.reason,
+            )
+            return {"tool_id": tool_id, "principal": payload.principal, "granted": False}
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/v1/mcp/audit", dependencies=[Depends(authorize_admin)])
+    def list_mcp_governance_audit(limit: int = 100):
+        return {"events": mcp_servers.audit_events(limit=limit)}
 
     @app.get("/v1/tools")
     def list_agent_tools(_principal: str = Depends(authorize)):
@@ -923,7 +1251,10 @@ def create_app(engine: RAGEngine | None = None, *, model: str | None = None,
                         "a fact unless it appears in the returned evidence. If evidence is absent, say so."),
                 executor=tool_executor, principal=principal,
                 request_id=request.state.request_id,
-                permissions={"knowledge:read"} | ({"network:read"} if external_tools_enabled else set()),
+                permissions=(
+                    {"knowledge:read"} | ({"network:read"} if external_tools_enabled else set())
+                    | mcp_servers.permissions_for_principal(principal)
+                ),
                 chat_options={"temperature": 0.1, "num_ctx": int(os.getenv("VMT_AGENT_CONTEXT", "8192")),
                               "num_predict": int(os.getenv("VMT_AGENT_MAX_OUTPUT", "1200"))},
                 keep_alive=os.getenv("VMT_AGENT_KEEP_ALIVE", "5m"),

@@ -4,9 +4,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 
 RUN pip install --no-cache-dir uv
-COPY pyproject.toml README.md requirements-api.txt ./
+COPY pyproject.toml README.md requirements-api.txt requirements-institutional.txt ./
 COPY vmt_intelligence ./vmt_intelligence
-RUN uv pip install --system . -r requirements-api.txt \
+RUN uv pip install --system . -r requirements-institutional.txt \
     && useradd --create-home --uid 10001 appuser \
     && mkdir -p /data/documents /data/index \
     && chown -R appuser:appuser /data /app

@@ -23,7 +23,7 @@ jobs:
       - name: Install project dependencies
         run: uv sync --frozen
       - name: Install API and MCP test dependencies
-        run: uv pip install -r requirements-api.txt -r requirements-mcp.txt
+        run: uv pip install -r requirements-api.txt -r requirements-mcp.txt -r requirements-institutional.txt
       - name: Run unit tests
         run: uv run python -m unittest discover -s tests -v
       - name: Build production container

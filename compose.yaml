@@ -8,8 +8,8 @@ services:
       - "127.0.0.1:8765:8765"
     environment:
       VMT_OLLAMA_URL: "http://host.docker.internal:11434"
-      VMT_API_TOKEN: ${VMT_API_TOKEN:?Set VMT_API_TOKEN in the deployment environment}
-      VMT_API_ADMIN_TOKEN: ${VMT_API_ADMIN_TOKEN:?Set VMT_API_ADMIN_TOKEN in the deployment environment}
+      VMT_API_TOKEN: ${VMT_API_TOKEN:-}
+      VMT_API_ADMIN_TOKEN: ${VMT_API_ADMIN_TOKEN:-}
       VMT_API_PRINCIPALS: "${VMT_API_PRINCIPALS:-}"
       VMT_CHAT_MODEL: ${VMT_CHAT_MODEL:-gemma4:12b}
       VMT_DOCUMENTS: /data/documents
@@ -17,6 +17,22 @@ services:
       VMT_DOCUMENTS_DB: /data/index/documents.sqlite3
       VMT_INDEX: /data/index/index.sqlite3
       VMT_API_DOCS: "0"
+      VMT_IDENTITY_MODE: ${VMT_IDENTITY_MODE:-static}
+      VMT_JWKS_URL: ${VMT_JWKS_URL:-}
+      VMT_JWT_ISSUER: ${VMT_JWT_ISSUER:-}
+      VMT_JWT_AUDIENCE: ${VMT_JWT_AUDIENCE:-}
+      VMT_JWT_PRINCIPAL_CLAIM: ${VMT_JWT_PRINCIPAL_CLAIM:-sub}
+      VMT_JWT_ROLES_CLAIM: ${VMT_JWT_ROLES_CLAIM:-roles}
+      VMT_JWT_ADMIN_ROLE: ${VMT_JWT_ADMIN_ROLE:-vmt-admin}
+      VMT_JWT_ALGORITHMS: ${VMT_JWT_ALGORITHMS:-RS256,ES256}
+      VAULT_ADDR: ${VAULT_ADDR:-}
+      VAULT_TOKEN: ${VAULT_TOKEN:-}
+      VAULT_TOKEN_FILE: ${VAULT_TOKEN_FILE:-}
+      VAULT_NAMESPACE: ${VAULT_NAMESPACE:-}
+      VMT_MCP_EGRESS_ENFORCE_DNS: ${VMT_MCP_EGRESS_ENFORCE_DNS:-0}
+      VMT_MCP_EGRESS_REQUIRE_PROXY: ${VMT_MCP_EGRESS_REQUIRE_PROXY:-0}
+      VMT_MCP_EGRESS_PROXY: ${VMT_MCP_EGRESS_PROXY:-}
+      VMT_MCP_ALERT_WEBHOOK: ${VMT_MCP_ALERT_WEBHOOK:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

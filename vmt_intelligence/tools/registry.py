@@ -53,6 +53,10 @@ class ToolRegistry:
     def get(self, name: str) -> ToolSpec | None:
         return self._tools.get(name)
 
+    def unregister(self, name: str) -> ToolSpec | None:
+        """Remove a tool from future model discovery and execution."""
+        return self._tools.pop(name, None)
+
     def list(self, *, groups: set[str] | None = None) -> list[ToolSpec]:
         return [tool for tool in self._tools.values() if groups is None or tool.group in groups]
 
@@ -93,7 +97,8 @@ def validate_arguments(schema: dict, value: Any, path: str = "arguments") -> Non
             if len(item) < rule.get("minLength", 0) or len(item) > rule.get("maxLength", 100000):
                 raise ValueError(f"Invalid string length for {key}.")
         if isinstance(item, (int, float)) and not isinstance(item, bool):
-            if item < rule.get("minimum", float("-inf")) or item > rule.get("maximum", float("inf")):
+            import math
+            if not math.isfinite(item) or item < rule.get("minimum", float("-inf")) or item > rule.get("maximum", float("inf")):
                 raise ValueError(f"Numeric value out of range for {key}.")
         if isinstance(item, dict) and kind == "object":
             validate_arguments(rule, item, f"{path}.{key}")
@@ -103,10 +108,24 @@ def validate_arguments(schema: dict, value: Any, path: str = "arguments") -> Non
             child = rule.get("items")
             if child:
                 for index, element in enumerate(item):
-                    if child.get("type") == "object":
-                        validate_arguments(child, element, f"{path}.{key}[{index}]")
-                    elif child.get("type") == "string" and not isinstance(element, str):
+                    child_type = child.get("type")
+                    valid = {
+                        "string": lambda x: isinstance(x, str),
+                        "integer": lambda x: isinstance(x, int) and not isinstance(x, bool),
+                        "number": lambda x: isinstance(x, (int, float)) and not isinstance(x, bool),
+                        "boolean": lambda x: isinstance(x, bool),
+                    }.get(child_type, lambda _x: False)(element)
+                    if not valid:
                         raise ValueError(f"Invalid array item for {key}.")
+                    if "enum" in child and element not in child["enum"]:
+                        raise ValueError(f"Invalid array item value for {key}.")
+                    if isinstance(element, str):
+                        if len(element) < child.get("minLength", 0) or len(element) > child.get("maxLength", 100000):
+                            raise ValueError(f"Invalid array item length for {key}.")
+                    if isinstance(element, (int, float)) and not isinstance(element, bool):
+                        import math
+                        if not math.isfinite(element) or element < child.get("minimum", float("-inf")) or element > child.get("maximum", float("inf")):
+                            raise ValueError(f"Array item out of range for {key}.")
 
 
 class ToolAuditLog:
@@ -157,7 +176,11 @@ class ToolExecutor:
                 raise RuntimeError("Tool execution capacity is full.")
             try:
                 context = copy_context()
-                future = self._pool.submit(context.run, spec.handler, **arguments)
+                handler_arguments = dict(arguments)
+                if spec.group.startswith("mcp:"):
+                    # Reserved host-injected identity is never accepted from model arguments.
+                    handler_arguments["_vmt_principal"] = principal
+                future = self._pool.submit(context.run, spec.handler, **handler_arguments)
             except Exception:
                 self._slots.release()
                 raise
