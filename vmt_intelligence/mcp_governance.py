@@ -52,9 +52,10 @@ def _validate_schema(schema: dict, *, depth: int = 0) -> dict:
     required = schema.get("required", [])
     if not isinstance(properties, dict) or len(properties) > 64:
         raise ValueError("Tool schema has invalid or excessive properties.")
-    if (not isinstance(required, list) or len(required) != len(set(required))
-            or any(not isinstance(x, str) for x in required)):
-        raise ValueError("Tool schema required must be a unique string array.")
+    if not isinstance(required, list) or any(not isinstance(x, str) for x in required):
+        raise ValueError("Tool schema required must be a string array.")
+    if len(required) != len(set(required)):
+        raise ValueError("Tool schema required entries must be unique.")
     if set(required) - set(properties):
         raise ValueError("Tool schema requires an undefined property.")
     if schema.get("additionalProperties", False) is not False:
@@ -129,9 +130,10 @@ def _validate_property_schema(rule: dict, name: str, depth: int) -> dict:
         if set(child) - child_allowed:
             raise ValueError("Array item schema uses unsupported keywords.")
         item["items"] = _validate_property_schema(child, f"{name}[]", depth + 1)
-        item["maxItems"] = min(rule.get("maxItems", 50), 50)
-        if isinstance(rule.get("maxItems", 50), bool) or not isinstance(rule.get("maxItems", 50), int) or rule.get("maxItems", 50) < 0:
+        max_items = rule.get("maxItems", 50)
+        if isinstance(max_items, bool) or not isinstance(max_items, int) or max_items < 0:
             raise ValueError("Array maxItems must be a non-negative integer.")
+        item["maxItems"] = min(max_items, 50)
     return item
 
 @dataclass(frozen=True)
