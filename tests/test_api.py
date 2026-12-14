@@ -283,5 +283,65 @@ class ApiSecurityTests(unittest.TestCase):
             headers={"Authorization":"Bearer bob-token"}).status_code, 200)
 
 
+    def test_mcp_management_queues_history_health_and_principal_endpoints(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from vmt_intelligence.mcp_governance import MCPServerRegistry
+        with tempfile.TemporaryDirectory() as folder:
+            registry = MCPServerRegistry(
+                Path(folder) / "mcp.sqlite3", allowed_hosts={"approved.example.org"},
+            )
+            registry.register_server(
+                server_id="research", name="Research",
+                endpoint="https://approved.example.org/mcp", created_by="admin",
+            )
+            registry.approve_server("research", actor="admin", reason="Reviewed.")
+            tool = registry.record_discovery("research", [{
+                "name": "lookup", "description": "Find records",
+                "inputSchema": {"type": "object", "properties": {}},
+            }], actor="scanner")[0]
+            client = TestClient(create_app(
+                engine=FakeEngine(), api_token="user-token", admin_token="admin-token",
+                mcp_registry=registry,
+            ))
+            admin = {"Authorization": "Bearer admin-token"}
+            user = {"Authorization": "Bearer user-token"}
+
+            self.assertEqual(client.get("/v1/mcp/approvals", headers=user).status_code, 401)
+            queue = client.get("/v1/mcp/approvals", headers=admin)
+            self.assertEqual(queue.status_code, 200)
+            self.assertEqual(queue.json()["tools"][0]["id"], tool.id)
+
+            registry.approve_tool(tool.id, actor="admin", reason="Approved.")
+            registry.grant_tool(tool.id, principal="analyst", actor="admin", reason="Role access.")
+            principals = client.get("/v1/mcp/principals", headers=admin)
+            self.assertEqual(principals.json()["principals"][0]["principal"], "analyst")
+            grants = client.get("/v1/mcp/principals/analyst/grants", headers=admin)
+            self.assertEqual(grants.json()["grants"][0]["tool_id"], tool.id)
+            self.assertIn(f"mcp:tool:{tool.id}", grants.json()["permissions"])
+
+            health = client.get("/v1/mcp/servers/research/health", headers=admin)
+            self.assertEqual(health.status_code, 200)
+            self.assertEqual(health.json()["connection_status"], "unknown")
+
+            history = client.get("/v1/mcp/servers/research/discovery-history", headers=admin)
+            self.assertEqual(history.status_code, 200)
+            self.assertEqual(history.json()["history"][0]["status"], "success")
+
+            versions = client.get(f"/v1/mcp/tools/{tool.id}/schema-versions", headers=admin)
+            self.assertEqual(versions.status_code, 200)
+            self.assertEqual(versions.json()["versions"][0]["version"], 1)
+
+            with patch.object(MCPServerRegistry, "test_connection", return_value={
+                "server_id": "research", "connection_status": "online",
+                "last_checked_at": "2026-12-14T00:00:00Z", "latency_ms": 15,
+                "tools_available": 1, "resources_available": 0, "prompts_available": 0,
+            }):
+                tested = client.post("/v1/mcp/servers/research/test-connection", headers=admin)
+            self.assertEqual(tested.status_code, 200)
+            self.assertEqual(tested.json()["connection_status"], "online")
+
+
 if __name__ == "__main__":
     unittest.main()
