@@ -10,10 +10,13 @@ The repository is an actively developed foundation, not a certified production
 service. The API has bearer-token protection, readiness checks, a managed document
 registry, durable ingestion queue, version history, archive lifecycle and
 per-document read ACLs. Retrieval filters the allowed source set before
-semantic/BM25 ranking and before evidence enters model context. Production
-deployment still requires environment-specific security review, TLS/reverse
-proxy, backups, monitoring, institutional identity integration and real-model
-acceptance tests.
+semantic/BM25 ranking and before evidence enters model context. The MCP governance
+layer includes institutional identity/secret-manager adapters, approval workflows,
+egress controls and operational telemetry. Production deployment still requires
+security review, enforced network policy, tenant isolation, backup/restore drills,
+centralized monitoring and institutional acceptance testing. See
+[the enterprise AI readiness audit](docs/ENTERPRISE_READINESS_AUDIT.md) for
+current maturity, critical findings and production acceptance gates.
 
 ## Requirements
 
