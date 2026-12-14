@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from vmt_intelligence.mcp_governance import MCPServerRegistry, MCPToolGovernance
-from vmt_intelligence.tools.registry import ToolRegistry, validate_arguments
+from vmt_intelligence.tools.registry import ToolAuditLog, ToolExecutor, ToolRegistry, validate_arguments
 from vmt_intelligence.mcp_client import MCPRemoteClient
 
 
@@ -173,10 +173,13 @@ class MCPGovernanceTests(unittest.TestCase):
         granted = self.store.permissions_for_principal("analyst")
         spec = MCPToolGovernance(self.store).approved_tool_spec(tool.id)
         self.assertEqual(granted, set(spec.permissions))
+        self.assertEqual(spec.handler(__vmt_principal="analyst")[0]["text"], "lookup:")
         self.store.revoke_tool_grant(
             tool.id, principal="analyst", actor="admin", reason="Role changed.",
         )
         self.assertNotIn(f"mcp:tool:{tool.id}", self.store.permissions_for_principal("analyst"))
+        with self.assertRaises(PermissionError):
+            spec.handler(__vmt_principal="analyst")
 
     def test_disabling_server_disables_its_tools(self):
         self.register_approved_server()
@@ -351,6 +354,7 @@ class MCPGovernanceTests(unittest.TestCase):
             actor="admin",
         )[0]
         self.store.approve_tool(tool.id, actor="admin", reason="Reviewed.")
+        self.store.grant_tool(tool.id, principal="analyst", actor="admin", reason="Concurrent execution test.")
         entered, release = Event(), Event()
 
         class BlockingClient(FakeRemoteClient):
@@ -361,7 +365,7 @@ class MCPGovernanceTests(unittest.TestCase):
 
         spec = MCPToolGovernance(self.store, client_factory=BlockingClient).approved_tool_spec(tool.id)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            running = pool.submit(spec.handler)
+            running = pool.submit(spec.handler, __vmt_principal="analyst")
             self.assertTrue(entered.wait(2), "remote call did not start")
             revoking = pool.submit(
                 self.store.revoke_tool, tool.id, actor="admin", reason="Concurrent security revocation."
@@ -372,7 +376,34 @@ class MCPGovernanceTests(unittest.TestCase):
             revoking.result(timeout=3)
 
         with self.assertRaises(PermissionError):
-            spec.handler()
+            spec.handler(__vmt_principal="analyst")
+
+
+    def test_tool_executor_injects_principal_and_live_grant_is_enforced(self):
+        self.register_approved_server()
+        tool = self.store.record_discovery(
+            "research", [{"name": "lookup", "inputSchema": {"type": "object", "properties": {}}}],
+            actor="admin",
+        )[0]
+        self.store.approve_tool(tool.id, actor="admin", reason="Reviewed.")
+        self.store.grant_tool(tool.id, principal="analyst", actor="admin", reason="Analyst access.")
+        host = ToolRegistry()
+        spec = MCPToolGovernance(self.store, client_factory=FakeRemoteClient).approved_tool_spec(tool.id)
+        host.register(spec)
+        audit = ToolAuditLog(Path(self.temp.name) / "tool-audit.sqlite3")
+        executor = ToolExecutor(host, audit)
+        self.assertIn("lookup:", executor.execute(
+            spec.name, {}, principal="analyst", request_id="grant-check",
+            permissions=self.store.permissions_for_principal("analyst"),
+        ))
+        self.store.revoke_tool_grant(
+            tool.id, principal="analyst", actor="admin", reason="Access removed."
+        )
+        with self.assertRaises(PermissionError):
+            executor.execute(
+                spec.name, {}, principal="analyst", request_id="stale-permissions",
+                permissions={f"mcp:server:research", f"mcp:tool:{tool.id}"},
+            )
 
 
 if __name__ == "__main__":
