@@ -432,13 +432,16 @@ class MCPServerRegistry:
     def permissions_for_principal(self, principal: str) -> set[str]:
         with self._connect() as db:
             rows = db.execute(
-                """SELECT g.tool_id FROM mcp_principal_tool_grants g
+                """SELECT t.id, t.permissions FROM mcp_principal_tool_grants g
                    JOIN mcp_tools t ON t.id=g.tool_id
                    JOIN mcp_servers s ON s.id=t.server_id
                    WHERE g.principal=? AND t.status='approved' AND s.status='approved'""",
                 (principal,),
             ).fetchall()
-        return {f"mcp:tool:{row['tool_id']}" for row in rows}
+        permissions = set()
+        for row in rows:
+            permissions.update(json.loads(row["permissions"]))
+        return permissions
 
     def revoke_tool(self, tool_id: str, *, actor: str, reason: str) -> None:
         if not reason.strip():
