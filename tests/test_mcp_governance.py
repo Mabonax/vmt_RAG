@@ -515,3 +515,34 @@ class MCPClientEgressProxyTests(unittest.TestCase):
         }, clear=True):
             client = MCPRemoteClient("https://approved.example.org/mcp")
         self.assertEqual(client.egress_proxy, "https://egress.example.org:8443")
+
+
+class MCPInvocationTelemetryTests(MCPGovernanceTests):
+    def test_invocations_record_success_and_blocked_attempts_without_arguments(self):
+        self.register_approved_server()
+        tool = self.store.record_discovery(
+            "research", [{"name": "lookup", "inputSchema": {
+                "type": "object", "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            }}], actor="scanner",
+        )[0]
+        self.store.approve_tool(tool.id, actor="admin", reason="Reviewed.")
+        self.store.grant_tool(tool.id, principal="analyst", actor="admin", reason="Read access.")
+        alerts = []
+        spec = MCPToolGovernance(
+            self.store, client_factory=FakeRemoteClient,
+            on_invocation_failure=alerts.append,
+        ).approved_tool_spec(tool.id)
+        spec.handler(_vmt_principal="analyst", query="confidential query")
+        self.store.revoke_tool_grant(
+            tool.id, principal="analyst", actor="admin", reason="Access removed.",
+        )
+        with self.assertRaises(PermissionError):
+            spec.handler(_vmt_principal="analyst", query="confidential query")
+        metrics = self.store.invocation_metrics()
+        self.assertEqual(metrics["total"], 2)
+        self.assertEqual(metrics["success"], 1)
+        self.assertEqual(metrics["blocked"], 1)
+        self.assertEqual(alerts[0]["outcome"], "blocked")
+        self.assertNotIn("confidential query", repr(metrics))
+        self.assertNotIn("confidential query", repr(alerts))
