@@ -196,8 +196,10 @@ class MCPServerRegistry:
     def register_server(self, *, server_id: str, name: str, endpoint: str,
                         created_by: str, credential_ref: str | None = None,
                         auth_mode: str = "none", transport: str = "streamable-http") -> MCPServerRecord:
-        if not _NAME.fullmatch(server_id) or not _NAME.fullmatch(name):
-            raise ValueError("Server ID and name must be simple identifiers.")
+        if not _NAME.fullmatch(server_id):
+            raise ValueError("Server ID must be a simple identifier.")
+        if not isinstance(name, str) or not name.strip() or len(name) > 128 or any(ord(char) < 32 for char in name):
+            raise ValueError("Server name must be 1 to 128 printable characters.")
         if transport != "streamable-http":
             raise ValueError("Only Streamable HTTP is supported for centrally registered remote servers.")
         if auth_mode not in {"none", "bearer"}:
